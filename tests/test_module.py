@@ -14,8 +14,9 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SHELL = os.environ.get("ZSH_TEST_SHELL", str(ROOT / ".build/zsh/Src/zsh"))
-MODULES = str(ROOT / ".build/modules")
+CACHE = ROOT / ".build" / os.environ.get("ZMDOWN_BUILD_NAME", "")
+SHELL = os.environ.get("ZSH_TEST_SHELL", str(CACHE / "zsh/Src/zsh"))
+MODULES = str(CACHE / "modules")
 LOAD = 'module_path=("$1"); shift; zmodload zmdown || exit; '
 ENV = dict(os.environ, LC_ALL="C.UTF-8", TERM="xterm-256color")
 ENV.pop("NO_COLOR", None)
@@ -37,6 +38,130 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         return result.stdout.decode()
+
+    def document(self, text, *options):
+        p = shell("typeset -A document; zmdown --spans document \"$@\" || exit; "
+                  "printf '%s\\0' \"${(@kv)document}\"", *options, data=text.encode() if isinstance(text, str) else text)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr, b"")
+        fields = p.stdout.decode().split("\0")
+        self.assertEqual(fields.pop(), "")
+        self.assertEqual(len(fields) % 2, 0)
+        return dict(zip(fields[::2], fields[1::2]))
+
+    def assert_document(self, text, width=80):
+        d = self.document(text, "--width", str(width), "--color", "always")
+        self.assertEqual(d["schema"], "1")
+        self.assertEqual(d["width_policy"], "unicode-17.0.0-egc-max-wcwidth-emoji2")
+        rows = []
+        for i in range(1, int(d["line_count"])+1):
+            key = f"line,{i}"
+            spans = [f"{key},span,{j}" for j in range(1, int(d[key+",span_count"])+1)]
+            self.assertEqual("".join(d[s+",text"] for s in spans), d[key+",text"])
+            self.assertEqual(sum(int(d[s+",cells"]) for s in spans), int(d[key+",cells"]))
+            self.assertLessEqual(int(d[key+",cells"]), width)
+            rows.append(d[key+",text"])
+        self.assertEqual("".join(row+"\n" for row in rows), self.good(text, "--width", str(width)))
+        self.assertFalse(any("\x1b" in value for value in d.values()))
+        return d
+
+    def test_structured_semantics_and_reconstruction(self):
+        samples = ["# Version **1**\n\nA ***nested*** ~~deletion~~ and [link](https://example.org).",
+                   "Literal `**code** $x` and **bold *nested* text**.",
+                   "- outer\n  - **inner**\n\n> quoted *text*", "", "---",
+                   "| **A** | B |\n| --- | --- |\n| `a b` | 👩‍💻 test |"]
+        for text in samples:
+            for width in (7, 20, 80):
+                with self.subTest(text=text, width=width):
+                    self.assert_document(text, width)
+        d = self.assert_document("***both*** `**literal**` ~~gone~~ [link](url)")
+        semantics = {d[k]: int(d[k[:-4]+"style"]) for k in d if ",span," in k and k.endswith(",text")}
+        self.assertEqual(semantics["both"], 3)
+        self.assertEqual(semantics["**literal**"], 4)
+        self.assertEqual(semantics["gone"], 8)
+        self.assertEqual(semantics["link"], 64)
+
+    def test_structured_code_metadata(self):
+        text = "```python\nprint('long code')\n\t# comment\n```\n\n    indented\n\n```zsh\nprint ok\n```"
+        d = self.assert_document(text, 9)
+        code = [i for i in range(1, int(d["block_count"])+1) if d[f"block,{i},kind"] == "code"]
+        self.assertEqual(len(code), 3)
+        expected = [("python", "1", "print('long code')\n    # comment\n"),
+                    ("", "0", "indented\n"), ("zsh", "1", "print ok\n")]
+        for i, (language, fenced, content) in zip(code, expected):
+            self.assertEqual(d[f"block,{i},language"], language)
+            self.assertEqual(d[f"block,{i},fenced"], fenced)
+            self.assertEqual(d[f"block,{i},text"], content)
+            linked = [j for j in range(1, int(d["line_count"])+1) if d[f"line,{j},block"] == str(i)]
+            self.assertTrue(linked)
+            self.assertTrue(all(d[f"line,{j},role"] in ("content", "code-label") for j in linked))
+        self.assert_document("```zsh\n\x1b]52;c;evil\x07\n```", 20)
+
+    def test_structured_atomic_destinations(self):
+        for declaration in ("typeset document=old", "typeset -a document=(old)",
+                            "typeset -Ar document=(keep old)",
+                            "typeset -Au document=(keep old)"):
+            p = shell(declaration + '; before=${(kv)document}; zmdown --spans document --text hello; '
+                      'rc=$?; [[ $rc == 2 && ${(kv)document} == $before ]]')
+            self.assertEqual(p.returncode, 0, (declaration, p.stderr))
+            self.assertEqual(p.stdout, b"")
+        for name in ("missing", "bad-name", 'document[$(print BAD)]', "commands"):
+            p = shell('typeset -A document=(keep old); zmdown --spans "$1" --text hi; '
+                      'rc=$?; [[ $rc == 2 && $document[keep] == old ]]', name)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stdout, b"")
+        p = shell('typeset -A document=(keep old); zmdown --spans document --width 1 --text 👩‍💻; '
+                  'rc=$?; [[ $rc == 1 && $document[keep] == old && ${#document} == 1 ]]')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = shell('typeset -A document=(keep outer); f() { local -A document=(stale yes); '
+                  'zmdown --spans document --text hi || return; '
+                  '[[ $document[schema] == 1 && ! -v "document[stale]" ]]; }; '
+                  'f && [[ $document[keep] == outer ]]')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, b"")
+
+    def test_structured_limits_preserve_destination(self):
+        # 65,000 width-one rows would require over 500,000 association entries.
+        p = shell('typeset -A document=(keep old); zmdown --spans document --width 1; '
+                  'rc=$?; [[ $rc == 1 && $document[keep] == old && ${#document} == 1 ]]',
+                  data=b'a ' * 65000)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(b'resource limits', p.stderr)
+        self.assertEqual(p.stdout, b'')
+        p = shell('typeset -A document=(keep old); zmdown --spans document; '
+                  'rc=$?; [[ $rc == 1 && $document[keep] == old && ${#document} == 1 ]]',
+                  data=b'a' * (4*1024*1024+1))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(b'4 MiB', p.stderr)
+
+    def test_structured_hostile_data_and_feature_query(self):
+        d = self.assert_document(b"# $((1+1)) $(print BAD) `literal`\n\n\x1b[2J\x9b\x00\xff", 20)
+        self.assertNotIn("BAD\n", d.values())
+        p = shell('zmdown --features')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(b"spans=1", p.stdout.split())
+        self.assertIn(b"code-blocks=1", p.stdout.split())
+
+    def test_extended_grapheme_wrapping(self):
+        for cluster in ("e\u0301", "👩‍💻", "👍🏽", "🇳🇴", "👨‍👩‍👧‍👦", "❤️", "1️⃣", "क्ष"):
+            with self.subTest(cluster=cluster):
+                self.assertEqual(self.good(cluster+cluster, "--width", "2").replace("\n", ""), cluster+cluster)
+                if cluster != "e\u0301" and cluster != "क्ष":
+                    self.assertEqual(self.good(cluster+cluster, "--width", "2"), cluster+"\n"+cluster+"\n")
+                    p = render(cluster, "--width", "1")
+                    self.assertEqual(p.returncode, 1)
+                    self.assertEqual(p.stdout, b"")
+                self.assert_document(cluster+" x", 2)
+        # A style boundary may fall inside one cluster: preserve its semantics
+        # without introducing a line break; the continuation contributes 0 cells.
+        d = self.assert_document("**e**\u0301 x", 1)
+        self.assertEqual(d["line,1,text"], "e\u0301")
+        self.assertEqual(d["line,1,span,1,cells"], "1")
+        self.assertEqual(d["line,1,span,2,cells"], "0")
+        self.assert_document("`👩‍💻\tX`", 8)
+        # Prepend+space is one cluster; trimming a trailing space must not split it.
+        self.assertEqual(self.good("\u0600 x", "--width", "1"), "\u0600 \nx\n")
+        self.assert_document("| X |\n|---|\n| \u0600 |", 8)
 
     def test_load_unload_and_features(self):
         p = shell('zmdown --version; zmodload -u zmdown || exit; '

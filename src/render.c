@@ -1,8 +1,10 @@
 #define _XOPEN_SOURCE 700
 #include "render.h"
+#include "grapheme.h"
 #include "md4c.h"
 #include "entity.h"
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,12 +17,15 @@ enum { BOLD=1, ITALIC=2, CODE=4, STRIKE=8, HEADING=16, DIM=32, LINK=64 };
 struct node {
     int category, type;
     unsigned value;
-    int tight, task, align, autolink;
+    int tight, task, align, autolink, fenced;
+    unsigned id;
     char *text, *extra;
     size_t length, extra_length;
     struct node *child, *last, *next, *parent, *allocated_next;
 };
 struct buffer { char *data; size_t length, capacity; };
+struct rendered_span { size_t start, length; unsigned cells, style; };
+struct rendered_line { size_t start, length, first, count; unsigned cells, block, label; };
 struct context {
     struct zmd_options options;
     struct node *root, *current, *allocated;
@@ -28,8 +33,16 @@ struct context {
     unsigned depth;
     const char *error;
     struct buffer output;
+    struct zmd_document *document;
+    size_t pair_capacity, pair_bytes;
+    struct rendered_span *spans;
+    struct rendered_line *lines;
+    size_t span_count, span_capacity, line_count, line_capacity;
+    unsigned block_count, active_block, style, label;
+    int line_open;
+
 };
-struct glyph { char bytes[4]; unsigned char length, width, style, kind; };
+struct glyph { char bytes[4]; unsigned char length, width, style, kind; unsigned cp; size_t end; };
 enum { NORMAL, SPACE, BREAK, TAB };
 struct glyphs { struct glyph *items; size_t count, capacity; };
 struct prefix { char first[1024], rest[1024]; int pending; };
@@ -54,9 +67,39 @@ static int reserve(struct context *c, void **p, size_t *capacity,
     *p = result; *capacity = next;
     return 0;
 }
+static void collect_output(struct context *c, const char *text, size_t length) {
+    size_t i=0;
+    while (i<length && !c->error) {
+        struct rendered_line *line;
+        size_t start=i, n;
+        if (!c->line_open) {
+            if (reserve(c,(void **)&c->lines,&c->line_capacity,c->line_count+1,
+                        sizeof(*c->lines),100000)) return;
+            line=&c->lines[c->line_count++]; memset(line,0,sizeof(*line));
+            line->start=c->output.length+i; line->first=c->span_count;
+            line->block=c->active_block; line->label=c->label; c->line_open=1;
+        }
+        line=&c->lines[c->line_count-1];
+        while (i<length && text[i]!='\n') ++i;
+        n=i-start;
+        if (n) {
+            struct rendered_span *span=line->count ? &c->spans[c->span_count-1] : NULL;
+            if (!span || span->style!=c->style) {
+                if (reserve(c,(void **)&c->spans,&c->span_capacity,c->span_count+1,
+                            sizeof(*c->spans),200000)) return;
+                span=&c->spans[c->span_count++]; memset(span,0,sizeof(*span));
+                span->start=c->output.length+start; span->style=c->style; ++line->count;
+            }
+            span->length+=n; line->length+=n;
+        }
+        if (i<length) { c->line_open=0; ++i; }
+    }
+}
 static void output(struct context *c, const char *text, size_t length) {
     if (reserve(c, (void **)&c->output.data, &c->output.capacity,
                 c->output.length + length + 1, 1, ZMDOWN_OUTPUT_LIMIT)) return;
+    if (c->document) collect_output(c,text,length);
+    if (c->error) return;
     memcpy(c->output.data + c->output.length, text, length);
     c->output.length += length;
     c->output.data[c->output.length] = 0;
@@ -94,6 +137,7 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
     if (++c->depth > 128) return fail(c, "Markdown nesting exceeds 128 levels");
     n = new_node(c, BLOCK, type);
     if (!n) return 1;
+    n->id=++c->block_count;
     c->current = n;
     switch (type) {
     case MD_BLOCK_H: n->value = ((MD_BLOCK_H_DETAIL *)detail)->level; break;
@@ -107,6 +151,7 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
         break;
     case MD_BLOCK_CODE: {
         MD_ATTRIBUTE *a = &((MD_BLOCK_CODE_DETAIL *)detail)->lang;
+        n->fenced=((MD_BLOCK_CODE_DETAIL *)detail)->fence_char!=0;
         n->extra = copy_text(c, a->text, a->size); n->extra_length = a->size; break;
     }
     case MD_BLOCK_TABLE: n->value = ((MD_BLOCK_TABLE_DETAIL *)detail)->col_count; break;
@@ -176,14 +221,14 @@ static unsigned decode(const unsigned char *s, size_t length, size_t *used) {
     return cp;
 }
 static void push_cp(struct context *c, struct glyphs *v, unsigned cp, unsigned style, int literal) {
-    struct glyph g = {{0},0,0,0,NORMAL};
+    struct glyph g = {{0},0,0,0,NORMAL,0,0};
     int width;
     if (c->error) return;
     if (cp == '\n') { g.bytes[0]='\n'; g.length=1; g.kind=BREAK; }
     else if (cp == '\t' && literal) { g.bytes[0]='\t'; g.length=1; g.kind=TAB; }
     else if (cp == ' ' || (cp == '\t' && !literal)) {
         if (!literal && v->count && v->items[v->count-1].kind == SPACE) return;
-        g.bytes[0]=' '; g.length=1; g.width=1; g.kind=literal ? NORMAL : SPACE;
+        cp=' '; g.bytes[0]=' '; g.length=1; g.width=1; g.kind=literal ? NORMAL : SPACE;
     } else if (cp < 32 || cp == 127 || (cp >= 0x80 && cp <= 0x9f)) {
         char escaped[16]; size_t i;
         snprintf(escaped, sizeof(escaped), "\\u%04X", cp);
@@ -203,7 +248,7 @@ static void push_cp(struct context *c, struct glyphs *v, unsigned cp, unsigned s
         width = wcwidth((wchar_t)cp);
         g.width = width < 0 ? 1 : (unsigned char)width;
     }
-    g.style=(unsigned char)style;
+    g.style=(unsigned char)style; g.cp=cp;
     if (reserve(c,(void **)&v->items,&v->capacity,v->count+1,sizeof(g),2u*1024u*1024u)) return;
     v->items[v->count++]=g;
 }
@@ -285,6 +330,7 @@ static void inline_nodes(struct context *c, struct node *n, struct glyphs *v, un
     }
 }
 static void style_out(struct context *c, unsigned style) {
+    c->style=style;
     if (!c->options.color) return;
     puts_out(c,"\033[0");
     if (style&BOLD) puts_out(c,";1");
@@ -305,7 +351,9 @@ static void emit_range(struct context *c, const struct glyphs *v, size_t start, 
     if (style) style_out(c,0);
 }
 static void blank(struct context *c) {
+    unsigned block=c->active_block; c->active_block=0;
     if (c->output.length && (c->output.length<2 || c->output.data[c->output.length-2]!='\n')) puts_out(c,"\n");
+    c->active_block=block;
 }
 static unsigned prefix_width(struct context *c, const struct prefix *p) {
     size_t a=strlen(p->first), b=strlen(p->rest);
@@ -325,8 +373,40 @@ static int extend_prefix(struct context *c, struct prefix *p, const char *first,
     strcpy(p->first,base); strcat(p->first,first); strcat(p->rest,rest); p->pending=1;
     return 0;
 }
+/* Width is assigned to the first scalar of each complete cluster. Styles on
+ * later scalars remain intact; their cell contribution is zero. */
+static void cluster_glyphs(struct glyphs *v) {
+    struct zmd_grapheme_state state={0};
+    size_t start=0, i;
+    unsigned width=0; int emoji=0, pictographic=0, variation=0, keycap=0;
+    for (i=0;i<=v->count;++i) {
+        int boundary=i==v->count || zmd_grapheme_break(&state,v->items[i].cp);
+        if (boundary && i>start) {
+            size_t j;
+            if (emoji || (pictographic && variation) || keycap) width=2;
+            for (j=start;j<i;++j) {
+                v->items[j].width=0; v->items[j].end=i;
+                if (i>start+1 && v->items[j].kind==SPACE) v->items[j].kind=NORMAL;
+            }
+            v->items[start].width=(unsigned char)width;
+            start=i; width=0; emoji=pictographic=variation=keycap=0;
+        }
+        if (i<v->count) {
+            struct glyph *g=&v->items[i];
+            int w=(g->kind==BREAK || g->kind==TAB) ? 0 : wcwidth((wchar_t)g->cp);
+            if (w<0) w=1;
+            if ((unsigned)w>width) width=(unsigned)w;
+            emoji |= zmd_emoji_presentation(g->cp);
+            pictographic |= zmd_extended_pictographic(g->cp);
+            variation |= g->cp==0xfe0f;
+            keycap |= g->cp==0x20e3 && (v->items[start].cp=='#' ||
+                v->items[start].cp=='*' || (v->items[start].cp>='0' && v->items[start].cp<='9'));
+        }
+    }
+}
 static void expand_tabs(struct context *c, struct glyphs *v) {
     struct glyphs result={0}; unsigned column=0; size_t i;
+    cluster_glyphs(v);
     for (i=0;i<v->count && v->items[i].kind!=TAB;++i) {}
     if (i==v->count) return;
     for (i=0;i<v->count && !c->error;++i) {
@@ -340,7 +420,7 @@ static void expand_tabs(struct context *c, struct glyphs *v) {
             if (g.kind==BREAK) column=0; else column+=g.width;
         }
     }
-    free(v->items); *v=result;
+    free(v->items); *v=result; cluster_glyphs(v);
 }
 static struct row next_row(struct context *c, const struct glyphs *v, size_t *position,
                             unsigned width, int literal) {
@@ -358,7 +438,7 @@ static struct row next_row(struct context *c, const struct glyphs *v, size_t *po
             break;
         }
         if (!literal && v->items[i].kind==SPACE) { space=i; at_space=r.width; }
-        r.width+=w; ++i;
+        r.width+=w; i=v->items[i].end;
     }
     r.end=i;
     if (!literal) while (r.end>r.start && v->items[r.end-1].kind==SPACE) { --r.end; --r.width; }
@@ -381,6 +461,7 @@ static void render_children(struct context *, struct node *, struct prefix *, in
 static void render_table(struct context *, struct node *, struct prefix *);
 static void render_block(struct context *c, struct node *n, struct prefix *p) {
     struct glyphs text={0};
+    unsigned previous=c->active_block; c->active_block=n->id;
     switch (n->type) {
     case MD_BLOCK_DOC: render_children(c,n->child,p,0); break;
     case MD_BLOCK_QUOTE: {
@@ -398,6 +479,7 @@ static void render_block(struct context *c, struct node *n, struct prefix *p) {
             else strcpy(marker,"- ");
             memset(indent,' ',strlen(marker)); indent[strlen(marker)]=0;
             if (extend_prefix(c,&q,marker,indent)) break;
+            c->active_block=item->id;
             if (item->child) render_children(c,item->child,&q,n->tight);
             else { emit_prefix(c,&q); puts_out(c,"\n"); }
             p->pending=0; first=0;
@@ -416,8 +498,10 @@ static void render_block(struct context *c, struct node *n, struct prefix *p) {
     case MD_BLOCK_CODE: {
         struct prefix q=*p;
         if (n->extra_length) {
+            c->label=1;
             add_attribute(c,&text,n->extra,n->extra_length,DIM);
             emit_wrapped(c,&text,&q,0); free(text.items); memset(&text,0,sizeof(text));
+            c->label=0;
         }
         if (!extend_prefix(c,&q,"  ","  ")) {
             inline_nodes(c,n->child,&text,CODE,1); emit_wrapped(c,&text,&q,1);
@@ -430,7 +514,7 @@ static void render_block(struct context *c, struct node *n, struct prefix *p) {
     default:
         inline_nodes(c,n->child,&text,0,0); emit_wrapped(c,&text,p,0); break;
     }
-    free(text.items);
+    free(text.items); c->active_block=previous;
 }
 static void render_children(struct context *c, struct node *n, struct prefix *p, int compact) {
     int first=1;
@@ -561,14 +645,136 @@ done:
     free(cells); free(widths); free(minimum);
 }
 
-int zmd_render(const char *input, size_t length, const struct zmd_options *options,
-               char **result, size_t *result_length, const char **error) {
+static const char *block_kind(int type) {
+    switch (type) {
+    case MD_BLOCK_DOC: return "document";
+    case MD_BLOCK_QUOTE: return "quote";
+    case MD_BLOCK_UL: return "unordered-list";
+    case MD_BLOCK_OL: return "ordered-list";
+    case MD_BLOCK_LI: return "list-item";
+    case MD_BLOCK_HR: return "rule";
+    case MD_BLOCK_H: return "heading";
+    case MD_BLOCK_CODE: return "code";
+    case MD_BLOCK_HTML: return "html";
+    case MD_BLOCK_P: return "paragraph";
+    case MD_BLOCK_TABLE: return "table";
+    case MD_BLOCK_THEAD: return "table-head";
+    case MD_BLOCK_TBODY: return "table-body";
+    case MD_BLOCK_TR: return "table-row";
+    case MD_BLOCK_TH: return "table-heading";
+    case MD_BLOCK_TD: return "table-cell";
+    default: return "unknown";
+    }
+}
+static void pair(struct context *c, const char *value, size_t length, const char *format, ...) {
+    char key[128], *k, *v; int n; va_list ap;
+    if (c->error) return;
+    va_start(ap,format); n=vsnprintf(key,sizeof(key),format,ap); va_end(ap);
+    if (n<0 || (size_t)n>=sizeof(key)) { fail(c,"structured key exceeds limit"); return; }
+    if (length+(size_t)n+2>ZMDOWN_OUTPUT_LIMIT-c->pair_bytes) {
+        fail(c,"structured output exceeds 32 MiB"); return;
+    }
+    if (reserve(c,(void **)&c->document->pairs,&c->pair_capacity,
+                (c->document->count+1)*2+1,sizeof(char *),ZMDOWN_PAIR_LIMIT*2+1)) return;
+    k=malloc((size_t)n+1); v=malloc(length+1);
+    if (!k || !v) { free(k); free(v); fail(c,"out of memory"); return; }
+    memcpy(k,key,(size_t)n+1); if (length) memcpy(v,value,length); v[length]=0;
+    c->document->pairs[c->document->count*2]=k;
+    c->document->pairs[c->document->count*2+1]=v;
+    ++c->document->count; c->document->pairs[c->document->count*2]=NULL;
+    c->pair_bytes+=length+(size_t)n+2;
+}
+static void number_pair(struct context *c, size_t value, const char *format, ...) {
+    char key[128], number[32]; va_list ap;
+    va_start(ap,format); vsnprintf(key,sizeof(key),format,ap); va_end(ap);
+    snprintf(number,sizeof(number),"%zu",value);
+    pair(c,number,strlen(number),"%s",key);
+}
+static void glyph_pair(struct context *c, struct glyphs *v, unsigned id, const char *field) {
+    size_t i, length=0; char *text;
+    for (i=0;i<v->count;++i) length+=v->items[i].length;
+    text=malloc(length+1);
+    if (!text) { fail(c,"out of memory"); return; }
+    length=0;
+    for (i=0;i<v->count;++i) {
+        memcpy(text+length,v->items[i].bytes,v->items[i].length); length+=v->items[i].length;
+    }
+    pair(c,text,length,"block,%u,%s",id,field); free(text);
+}
+/* Measure the final row, including clusters touching generated padding.
+ * This also assigns cross-style cluster widths to their first scalar's span. */
+static void measure_line(struct context *c, struct rendered_line *line) {
+    struct glyphs glyphs={0}; size_t i, offset=line->start, span=line->first;
+    add_text(c,&glyphs,c->output.data+line->start,line->length,0,1);
+    cluster_glyphs(&glyphs);
+    for (i=0;i<glyphs.count && !c->error;++i) {
+        while (span<line->first+line->count &&
+               offset>=c->spans[span].start+c->spans[span].length) ++span;
+        if (span==line->first+line->count) { fail(c,"invalid structured span boundary"); break; }
+        c->spans[span].cells+=glyphs.items[i].width;
+        line->cells+=glyphs.items[i].width; offset+=glyphs.items[i].length;
+    }
+    free(glyphs.items);
+    if (line->cells>c->options.width) fail(c,"structured row exceeds requested width");
+}
+static void collect_document(struct context *c) {
+    size_t i,j; struct node *n;
+    pair(c,ZMDOWN_SCHEMA_VERSION,strlen(ZMDOWN_SCHEMA_VERSION),"schema");
+    pair(c,ZMDOWN_WIDTH_POLICY,strlen(ZMDOWN_WIDTH_POLICY),"width_policy");
+    number_pair(c,c->options.width,"width");
+    number_pair(c,c->line_count,"line_count");
+    number_pair(c,c->block_count,"block_count");
+    number_pair(c,BOLD,"style,strong"); number_pair(c,ITALIC,"style,emphasis");
+    number_pair(c,CODE,"style,code"); number_pair(c,STRIKE,"style,deletion");
+    number_pair(c,HEADING,"style,heading"); number_pair(c,DIM,"style,muted");
+    number_pair(c,LINK,"style,link");
+    for (i=0;i<c->line_count && !c->error;++i) {
+        struct rendered_line *line=&c->lines[i];
+        const char *role=line->label ? "code-label" : line->block ? "content" : "spacer";
+        measure_line(c,line);
+        pair(c,c->output.data+line->start,line->length,"line,%zu,text",i+1);
+        number_pair(c,line->cells,"line,%zu,cells",i+1);
+        number_pair(c,line->block,"line,%zu,block",i+1);
+        pair(c,role,strlen(role),"line,%zu,role",i+1);
+        number_pair(c,line->count,"line,%zu,span_count",i+1);
+        for (j=0;j<line->count && !c->error;++j) {
+            struct rendered_span *span=&c->spans[line->first+j];
+            pair(c,c->output.data+span->start,span->length,"line,%zu,span,%zu,text",i+1,j+1);
+            number_pair(c,span->cells,"line,%zu,span,%zu,cells",i+1,j+1);
+            number_pair(c,span->style,"line,%zu,span,%zu,style",i+1,j+1);
+        }
+    }
+    for (n=c->allocated;n && !c->error;n=n->allocated_next) if (n->category==BLOCK) {
+        const char *kind=block_kind(n->type);
+        pair(c,kind,strlen(kind),"block,%u,kind",n->id);
+        number_pair(c,n->parent?n->parent->id:0,"block,%u,parent",n->id);
+        if (n->type==MD_BLOCK_H) number_pair(c,n->value,"block,%u,level",n->id);
+        if (n->type==MD_BLOCK_CODE) {
+            struct glyphs code={0}, language={0};
+            number_pair(c,(size_t)n->fenced,"block,%u,fenced",n->id);
+            inline_nodes(c,n->child,&code,CODE,1);
+            add_attribute(c,&language,n->extra,n->extra_length,0);
+            glyph_pair(c,&code,n->id,"text"); glyph_pair(c,&language,n->id,"language");
+            free(code.items); free(language.items);
+        }
+    }
+}
+void zmd_document_free(struct zmd_document *document) {
+    size_t i;
+    if (!document) return;
+    for (i=0;i<document->count*2;++i) free(document->pairs[i]);
+    free(document->pairs); free(document);
+}
+static int render(const char *input, size_t length, const struct zmd_options *options,
+                  char **result, size_t *result_length, struct zmd_document *document,
+                  const char **error) {
     struct context c={0}; struct prefix prefix={{0},{0},1};
     MD_PARSER parser={0}; struct node *n; int status;
     *result=NULL; *result_length=0; *error=NULL;
     if (length>ZMDOWN_INPUT_LIMIT) { *error="input exceeds 4 MiB"; return 1; }
     if (!options || !options->width || options->width>4096) { *error="width must be between 1 and 4096"; return 1; }
-    c.options=*options;
+    c.options=*options; c.document=document;
+    if (document) c.options.color=0;
     parser.flags=options->gfm ? MD_DIALECT_GITHUB : MD_DIALECT_COMMONMARK;
     parser.enter_block=enter_block; parser.leave_block=leave_block;
     parser.enter_span=enter_span; parser.leave_span=leave_span; parser.text=text_callback;
@@ -577,6 +783,8 @@ int zmd_render(const char *input, size_t length, const struct zmd_options *optio
     if (!c.error && c.root) render_block(&c,c.root,&prefix);
     /* Ensure even an empty successful result is an owned, terminated string. */
     if (!c.error) output(&c,"",0);
+    if (!c.error && document) collect_document(&c);
+    free(c.spans); free(c.lines);
     while ((n=c.allocated)) {
         c.allocated=n->allocated_next;
         free(n->text); free(n->extra); free(n);
@@ -584,4 +792,19 @@ int zmd_render(const char *input, size_t length, const struct zmd_options *optio
     if (c.error) { free(c.output.data); *error=c.error; return 1; }
     *result=c.output.data; *result_length=c.output.length;
     return 0;
+}
+
+int zmd_render(const char *input, size_t length, const struct zmd_options *options,
+               char **result, size_t *result_length, const char **error) {
+    return render(input,length,options,result,result_length,NULL,error);
+}
+int zmd_render_document(const char *input, size_t length, const struct zmd_options *options,
+                        struct zmd_document **result, const char **error) {
+    struct zmd_document *document=calloc(1,sizeof(*document));
+    char *text=NULL; size_t text_length=0; int status;
+    *result=NULL; *error=NULL;
+    if (!document) { *error="out of memory"; return 1; }
+    status=render(input,length,options,&text,&text_length,document,error); free(text);
+    if (status) { zmd_document_free(document); return status; }
+    *result=document; return 0;
 }

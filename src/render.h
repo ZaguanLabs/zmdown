@@ -20,4 +20,15 @@ struct zmd_options {
 int zmd_render(const char *input, size_t length, const struct zmd_options *options,
                char **output, size_t *output_length, const char **error);
 
+/* Version 1 structured result: alternating UTF-8 key/value strings, with no
+ * terminal escapes. See docs/structured-output.md for the public schema.
+ * The complete result is published only on success; free with this API. */
+#define ZMDOWN_SCHEMA_VERSION "1"
+#define ZMDOWN_PAIR_LIMIT 500000u
+struct zmd_document { char **pairs; size_t count; };
+int zmd_render_document(const char *input, size_t length,
+                        const struct zmd_options *options,
+                        struct zmd_document **result, const char **error);
+void zmd_document_free(struct zmd_document *document);
+
 #endif

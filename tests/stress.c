@@ -14,6 +14,18 @@ static void check(const char *input, size_t size, unsigned width, int color) {
     struct zmd_options options={width,color,1,1};
     char *output=NULL; size_t length=0; const char *error=NULL;
     int rc=zmd_render(input,size,&options,&output,&length,&error);
+    struct zmd_document *document=NULL;
+    const char *document_error=NULL;
+    int structured_rc=zmd_render_document(input,size,&options,&document,&document_error);
+    assert((rc!=0)==(structured_rc!=0));
+    if (!structured_rc) {
+        assert(document && !document_error && document->count<=ZMDOWN_PAIR_LIMIT);
+        for (size_t i=0;i<document->count*2;++i) {
+            const unsigned char *s=(const unsigned char *)document->pairs[i];
+            for (;*s;++s) assert(*s>=32 || *s=='\n' || *s=='\t');
+        }
+    } else assert(!document && document_error);
+    zmd_document_free(document);
     if (rc) {
         assert(error && !output);
         if (!strcmp(error,"unbalanced Markdown parser callbacks")) {
@@ -45,8 +57,8 @@ int main(void) {
             buffer[i]=(run%3==0) ? (char)random_u32() : alphabet[random_u32()%(sizeof(alphabet)-1)];
         check(buffer,length,1+random_u32()%100,run%2);
     }
-    const char *table="| A | B |\n|---|---|\n| **界** | `é\ttext` |\n";
+    const char *table="| A | B |\n|---|---|\n| **界👩‍💻🇳🇴** | `é\ttext` |\n";
     for (unsigned width=1;width<100;++width) check(table,strlen(table),width,1);
-    puts("4,000 deterministic stress inputs and 99 Unicode table widths passed");
+    puts("4,000 deterministic inputs and 99 Unicode table widths passed in scalar and structured modes");
     return 0;
 }

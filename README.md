@@ -14,6 +14,11 @@ zmdown --text "$message"
 local rendered
 zmdown -v rendered --text "$message"
 print -rn -- "$rendered"
+
+# Native lines, semantic spans, widths, and complete code-block contents.
+local -A document
+zmdown --spans document --width 60 --text "$message"
+print -r -- "$document[line,1,text]"
 ```
 
 **Status: working development version, 0.1.0-dev.** The C module includes its
@@ -62,7 +67,9 @@ To use the module in an existing installation, build against the sources and
 configuration matching that shell's ABI, place the module in a directory on
 its `module_path`, and call `zmodload zmdown`. A matching version number alone
 does not guarantee ABI compatibility. The default build/tests use their own
-matching shell. Linux with Zsh 5.9.2 is tested; other configurations are unverified.
+matching shell. Linux with private Zsh 5.8 and 5.9.2 builds is tested.
+See [matching builds and Zsh 5.8 configuration](docs/building.md) for isolated
+build caches, compiler compatibility flags, and build diagnostics.
 
 ## API
 
@@ -78,6 +85,8 @@ per call. `--` ends option processing for filenames beginning with a dash.
 | --- | --- |
 | `--text MARKDOWN` | Render the quoted string. |
 | `-v NAME`, `--variable NAME` | Assign to an ordinary writable scalar without printing. Function-local variables work. |
+| `--spans NAME` | Atomically replace a declared writable association with schema 1 lines, spans, widths, and block metadata. No stdout or ANSI. |
+| `--features` | Print feature/schema tokens for capability detection. |
 | `-w N`, `--width N` | Width in terminal cells, 1–4096. Defaults to stdout's terminal width, or 80. |
 | `-c MODE`, `--color MODE` | `auto`, `always`, or `never`. |
 | `--plain` | Disable ANSI styling, keeping the formatted document. |
@@ -101,7 +110,11 @@ failures leave the destination variable unchanged. A write failure can leave
 partial stdout output. Empty input produces an empty string; nonempty rendered
 documents end in a newline.
 
-Output variables must be simple names (`[A-Za-z_][A-Za-z0-9_]*`). Special,
+The [structured API reference](docs/structured-output.md) documents all keys,
+style bit flags, code metadata, cell measurement, and limits, with examples.
+`zmdown --features` advertises `spans=1` for this schema.
+
+Scalar output variables must be simple names (`[A-Za-z_][A-Za-z0-9_]*`). Special,
 readonly, array, numeric, tied, case-converting, and justification-formatted
 parameters are rejected. The builtin never evaluates Markdown as shell code.
 
@@ -126,38 +139,54 @@ The renderer reads the complete document before producing output. There is no
 incremental streaming interface, persistent document handle, or pager. These
 are ordinary builtin calls with per-call state.
 
-Code blocks have distinct styling but no language syntax highlighting yet.
+Code blocks have distinct styling but no built-in syntax highlighting.
+Structured output exposes their language, identity within a result, and full
+sanitized parsed contents before wrapping for an application's highlighter.
 Links show their destinations as text, without OSC 8 hyperlinks. Images use alt
 text and their destination; image protocols, rendered mathematics, Mermaid,
 footnotes, and additional Markdown extensions are not implemented.
 
-Use a UTF-8 locale. Cell measurement uses `wcwidth`; base characters and trailing
-combining marks remain together at wrap boundaries. Emoji sequences, ambiguous
-widths, and terminal-specific shaping can differ from that model. If even one
-character cannot fit, rendering fails rather than splitting it. Widths smaller
-than a structural prefix cause that prefix to be omitted.
+Use a UTF-8 locale. Wrapping preserves Unicode 17 extended grapheme clusters,
+including combining marks, emoji modifiers, flags, and ZWJ sequences. Cluster
+width is the maximum locale `wcwidth` of its scalars, with specified emoji
+clusters using two cells. A cluster that cannot fit causes atomic rendering
+failure. Ambiguous widths and terminal-specific shaping can still differ;
+see the [exact measurement policy](docs/structured-output.md#graphemes-and-cell-measurement).
+Widths smaller than a structural prefix cause that prefix to be omitted.
 
 Resource limits: 4 MiB input, 32 MiB copied node strings/output buffer, 100,000
 nodes, nesting depth 128, 256 table columns, 50,000 cells, and 2,097,152 glyphs
-per inline buffer. These bound native allocations and fail with a diagnostic.
+per inline buffer. Structured output additionally caps rows at 100,000, spans
+at 200,000, key/value pairs at 500,000, and combined key/value strings at 32 MiB.
+These bound native allocations and fail with a diagnostic.
 
 ## Verification and internals
 
-`make test` runs the actual builtin tests, including PTY behavior, and the
-652-example CommonMark 0.31.2 corpus. Parser conformance compares normalized HTML
+`make test` runs 31 actual builtin tests, including PTY behavior and native
+structured parameters, three build-diagnostic tests, and the 652-example CommonMark 0.31.2 corpus. Parser conformance compares normalized HTML
 through MD4C's test-only HTML renderer; code whitespace stays significant.
 The terminal renderer separately runs those inputs at four widths with and
 without color, checking cell budgets, UTF-8, and terminal-control handling.
+Another 2,608 layouts verify that ordered spans reconstruct plain rows exactly.
+All 766 Unicode 17 grapheme-boundary corpus cases pass; tests also check emoji
+widths, cross-style combining clusters, code metadata, and atomic failures.
+The Unicode data hashes and generated table reproducibility are verified.
+These checks do not compare screenshots or guarantee identical font shaping
+across terminals.
 
 `make sanitize` runs deterministic malformed-input and Unicode table stress
-tests with AddressSanitizer and UndefinedBehaviorSanitizer. If the default
+tests with AddressSanitizer and UndefinedBehaviorSanitizer: 4,000 deterministic
+inputs and 99 Unicode table widths in both scalar and structured modes. If the default
 compiler lacks sanitizer runtimes, use `make sanitize SANITIZER_CC=clang` with
 an available Clang toolchain.
 
 `src/zmdown.c` implements the shell boundary; `src/render.c` implements a
-per-call document tree, text normalization, cell layout, tables, and ANSI output.
+per-call document tree, text normalization, cell layout, tables, and both ANSI
+and structured output. `src/grapheme.c` implements grapheme segmentation using
+pinned Unicode data.
 The renderer can be tested independently of Zsh. The module does not call back
 into shell functions or own an event loop.
 
-See [MD4C provenance](vendor/md4c/README.md) and
+See [MD4C provenance](vendor/md4c/README.md),
+[Unicode data provenance](vendor/unicode/README.md), and
 [CommonMark fixture attribution](tests/fixtures/README.md).

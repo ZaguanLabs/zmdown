@@ -2,6 +2,7 @@
 #include "zmdown.mdh"
 #include "zmdown.pro"
 #include "render.h"
+#include "grapheme.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -18,6 +19,8 @@ static const char help_text[] =
     "  -c, --color MODE      auto, always, never (default: auto)\n"
     "      --plain           Same as --color never\n"
     "  -v, --variable NAME   Assign output to an ordinary scalar; do not print\n"
+    "      --spans NAME      Assign schema 1 lines/spans to a declared association\n"
+    "      --features        Show machine-readable feature tokens\n"
     "      --text MARKDOWN   Render a string instead of a file or stdin\n"
     "      --dialect NAME    gfm (default) or commonmark\n"
     "      --links MODE      show (default) or hide link destinations\n"
@@ -41,6 +44,49 @@ static int valid_target(char *name) {
     return PM_TYPE(pm->node.flags)==PM_SCALAR &&
         !(pm->node.flags & (PM_SPECIAL|PM_READONLY|PM_TIED|PM_LEFT|PM_RIGHT_B|
                            PM_RIGHT_Z|PM_LOWER|PM_UPPER));
+}
+/* Use getnode2: validation must not autoload special parameter modules. */
+static Param association_target(char *name) {
+    Param pm; HashNode hn; int i;
+    if (!valid_name(name)) return NULL;
+    pm=(Param)paramtab->getnode2(paramtab,name);
+    if (!pm || PM_TYPE(pm->node.flags)!=PM_HASHED ||
+        (pm->node.flags & (PM_SPECIAL|PM_READONLY|PM_TIED|PM_AUTOLOAD|PM_LEFT|
+                          PM_RIGHT_B|PM_RIGHT_Z|PM_LOWER|PM_UPPER)) ||
+        pm->gsu.h!=&stdhash_gsu) return NULL;
+    /* Replacing a value must not bypass protection on existing elements. */
+    if (pm->u.hash) for (i=0;i<pm->u.hash->hsize;++i)
+        for (hn=pm->u.hash->nodes[i];hn;hn=hn->next) {
+            Param entry=(Param)hn;
+            if ((hn->flags & (PM_READONLY|PM_SPECIAL|PM_AUTOLOAD)) ||
+                PM_TYPE(hn->flags)!=PM_SCALAR || entry->gsu.s!=&stdscalar_gsu) return NULL;
+        }
+    return pm;
+}
+static int publish_document(char *name, struct zmd_document *document) {
+    size_t i;
+    HashTable table=newparamtable((int)(document->count/2+17),name);
+    Param destination;
+    /* Ordinary scalar hash nodes: no assignment parser, expansion, or GSU
+     * callbacks supplied by a caller. Build off to the side before publication. */
+    for (i=0;i<document->count;++i) {
+        Param entry=(Param)zshcalloc(sizeof(*entry));
+        entry->node.flags=PM_SCALAR|PM_HASHELEM;
+        entry->gsu.s=&stdscalar_gsu;
+        entry->u.str=metafy(document->pairs[i*2+1],(int)strlen(document->pairs[i*2+1]),META_DUP);
+        table->addnode(table,ztrdup(document->pairs[i*2]),entry);
+    }
+    queue_signals();
+    destination=association_target(name);
+    if (destination) {
+        hashsetfn(destination,table);
+        destination->node.flags &= ~PM_UNSET;
+#ifdef PM_DEFAULTED
+        destination->node.flags &= ~PM_DEFAULTED;
+#endif
+    } else deleteparamtable(table);
+    unqueue_signals();
+    return destination ? 0 : 1;
 }
 static int parse_width(const char *s, unsigned *width) {
     unsigned n=0;
@@ -84,9 +130,10 @@ static int
 bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
 {
     struct zmd_options options={80,0,1,1};
-    char *target=NULL, *literal=NULL, *file=NULL, *input=NULL, *rendered=NULL;
+    char *target=NULL, *spans=NULL, *literal=NULL, *file=NULL, *input=NULL, *rendered=NULL;
     size_t input_length=0, rendered_length=0;
     const char *error=NULL;
+    struct zmd_document *document=NULL;
     int color=-1, end_options=0, rc=0, fd=0, meta_length=0;
     struct winsize size;
     if (!ioctl(1,TIOCGWINSZ,&size) && size.ws_col && size.ws_col<=4096) options.width=size.ws_col;
@@ -99,11 +146,15 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
         if (!end_options && !strcmp(arg,"--version")) {
             return printf("zmdown %s (MD4C 0.5.3+00788b1)\n",ZMDOWN_VERSION)<0 || fflush(stdout)==EOF;
         }
+        if (!end_options && !strcmp(arg,"--features")) {
+            return printf("spans=%s code-blocks=1 graphemes=17.0.0 width-policy=%s\n",
+                          ZMDOWN_SCHEMA_VERSION,ZMDOWN_WIDTH_POLICY)<0 || fflush(stdout)==EOF;
+        }
         if (!end_options && !strcmp(arg,"--plain")) { color=0; continue; }
         if (!end_options && arg[0]=='-' && arg[1] && strcmp(arg,"-")) {
             if (strcmp(arg,"-w") && strcmp(arg,"--width") && strcmp(arg,"-c") &&
                 strcmp(arg,"--color") && strcmp(arg,"-v") && strcmp(arg,"--variable") &&
-                strcmp(arg,"--text") && strcmp(arg,"--dialect") && strcmp(arg,"--links")) {
+                strcmp(arg,"--spans") && strcmp(arg,"--text") && strcmp(arg,"--dialect") && strcmp(arg,"--links")) {
                 zwarnnam(name,"unknown option (use --help)"); return 2;
             }
             if (!args[1]) { zwarnnam(name,"option requires a value"); return 2; }
@@ -111,6 +162,7 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
             if (!strcmp(arg,"-w") || !strcmp(arg,"--width")) {
                 if (parse_width(value,&options.width)) { zwarnnam(name,"width must be an integer from 1 to 4096"); return 2; }
             } else if (!strcmp(arg,"-v") || !strcmp(arg,"--variable")) target=value;
+            else if (!strcmp(arg,"--spans")) spans=value;
             else if (!strcmp(arg,"--text")) {
                 if (literal) { zwarnnam(name,"specify --text only once"); return 2; }
                 literal=value;
@@ -134,6 +186,9 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
         }
     }
     if (literal && file) { zwarnnam(name,"choose --text or a file, not both"); return 2; }
+    if (spans && (target || !association_target(spans))) {
+        zwarnnam(name,"--spans requires a declared ordinary writable association and excludes --variable"); return 2;
+    }
     if (target && !valid_target(target)) {
         zwarnnam(name,"output variable must be an ordinary writable scalar without formatting attributes"); return 2;
     }
@@ -159,10 +214,14 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
         if (fd!=0) close(fd);
         if (rc) { zwarnnam(name,rc==2?"input exceeds 4 MiB":"cannot read input"); return 1; }
     }
-    rc=zmd_render(input,input_length,&options,&rendered,&rendered_length,&error);
+    if (spans) rc=zmd_render_document(input,input_length,&options,&document,&error);
+    else rc=zmd_render(input,input_length,&options,&rendered,&rendered_length,&error);
     if (literal) zsfree(input); else free(input);
     if (rc) { zwarnnam(name,"%s",error); return 1; }
-    if (target) {
+    if (spans) {
+        rc=publish_document(spans,document); zmd_document_free(document);
+        if (rc) zwarnnam(name,"structured output destination changed or became unwritable");
+    } else if (target) {
         /* Validate again: a signal handler could have changed the destination. */
         queue_signals();
         if (!valid_target(target)) rc=1;

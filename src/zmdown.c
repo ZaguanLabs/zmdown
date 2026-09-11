@@ -17,6 +17,8 @@ static const char help_text[] =
     "Render Markdown in a Zsh script or terminal. With no input, read stdin.\n\n"
     "  -w, --width N         Wrap at N terminal cells (default: terminal or 80)\n"
     "  -c, --color MODE      auto, always, never (default: auto)\n"
+    "      --width-policy P  unicode (default), wcwidth-sum\n"
+    "      --cluster-styles M preserve (default), first-base\n"
     "      --plain           Same as --color never\n"
     "  -v, --variable NAME   Assign output to an ordinary scalar; do not print\n"
     "      --spans NAME      Assign schema 1 lines/spans to a declared association\n"
@@ -129,7 +131,7 @@ static int read_input(int fd, char **input, size_t *length) {
 static int
 bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
 {
-    struct zmd_options options={80,0,1,1};
+    struct zmd_options options={80,0,1,1,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE};
     char *target=NULL, *spans=NULL, *literal=NULL, *file=NULL, *input=NULL, *rendered=NULL;
     size_t input_length=0, rendered_length=0;
     const char *error=NULL;
@@ -147,13 +149,14 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
             return printf("zmdown %s (MD4C 0.5.3+00788b1)\n",ZMDOWN_VERSION)<0 || fflush(stdout)==EOF;
         }
         if (!end_options && !strcmp(arg,"--features")) {
-            return printf("spans=%s code-blocks=1 graphemes=17.0.0 width-policy=%s\n",
+            return printf("spans=%s code-blocks=1 graphemes=17.0.0 width-policy=%s width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base\n",
                           ZMDOWN_SCHEMA_VERSION,ZMDOWN_WIDTH_POLICY)<0 || fflush(stdout)==EOF;
         }
         if (!end_options && !strcmp(arg,"--plain")) { color=0; continue; }
         if (!end_options && arg[0]=='-' && arg[1] && strcmp(arg,"-")) {
             if (strcmp(arg,"-w") && strcmp(arg,"--width") && strcmp(arg,"-c") &&
                 strcmp(arg,"--color") && strcmp(arg,"-v") && strcmp(arg,"--variable") &&
+                strcmp(arg,"--width-policy") && strcmp(arg,"--cluster-styles") &&
                 strcmp(arg,"--spans") && strcmp(arg,"--text") && strcmp(arg,"--dialect") && strcmp(arg,"--links")) {
                 zwarnnam(name,"unknown option (use --help)"); return 2;
             }
@@ -163,7 +166,15 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
                 if (parse_width(value,&options.width)) { zwarnnam(name,"width must be an integer from 1 to 4096"); return 2; }
             } else if (!strcmp(arg,"-v") || !strcmp(arg,"--variable")) target=value;
             else if (!strcmp(arg,"--spans")) spans=value;
-            else if (!strcmp(arg,"--text")) {
+            else if (!strcmp(arg,"--width-policy")) {
+                if (!strcmp(value,"unicode")) options.width_policy=ZMD_WIDTH_UNICODE;
+                else if (!strcmp(value,"wcwidth-sum")) options.width_policy=ZMD_WIDTH_WCWIDTH_SUM;
+                else { zwarnnam(name,"width policy must be unicode or wcwidth-sum"); return 2; }
+            } else if (!strcmp(arg,"--cluster-styles")) {
+                if (!strcmp(value,"preserve")) options.cluster_styles=ZMD_STYLES_PRESERVE;
+                else if (!strcmp(value,"first-base")) options.cluster_styles=ZMD_STYLES_FIRST_BASE;
+                else { zwarnnam(name,"cluster styles must be preserve or first-base"); return 2; }
+            } else if (!strcmp(arg,"--text")) {
                 if (literal) { zwarnnam(name,"specify --text only once"); return 2; }
                 literal=value;
             } else if (!strcmp(arg,"--dialect")) {

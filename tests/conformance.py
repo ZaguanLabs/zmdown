@@ -24,7 +24,7 @@ lib.md_html.argtypes = [ctypes.c_char_p, ctypes.c_uint, CALLBACK, ctypes.c_void_
 
 class Options(ctypes.Structure):
     _fields_ = [("width", ctypes.c_uint), ("color", ctypes.c_int),
-                ("gfm", ctypes.c_int), ("links", ctypes.c_int)]
+                ("gfm", ctypes.c_int), ("links", ctypes.c_int), ("width_policy", ctypes.c_int), ("cluster_styles", ctypes.c_int)]
 
 
 lib.zmd_render.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Options),

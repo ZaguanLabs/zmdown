@@ -15,6 +15,10 @@ static unsigned lookup(const struct unicode_range *ranges, size_t n, unsigned cp
 #define PROPERTY(table, cp) lookup(table,sizeof(table)/sizeof(*table),cp)
 int zmd_emoji_presentation(unsigned cp) { return (int)PROPERTY(presentation,cp); }
 int zmd_extended_pictographic(unsigned cp) { return (int)PROPERTY(pictographic,cp); }
+int zmd_grapheme_base(unsigned cp) {
+    unsigned p=PROPERTY(gcb,cp);
+    return p!=G_EXTEND && p!=G_ZWJ && p!=G_SPACINGMARK && p!=G_PREPEND;
+}
 static int control(unsigned p) { return p==G_CR || p==G_LF || p==G_CONTROL; }
 int zmd_grapheme_break(struct zmd_grapheme_state *s, unsigned cp) {
     unsigned p=PROPERTY(gcb,cp), previous=s->previous, ic=PROPERTY(incb,cp);

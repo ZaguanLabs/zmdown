@@ -88,6 +88,8 @@ per call. `--` ends option processing for filenames beginning with a dash.
 | `--spans NAME` | Atomically replace a declared writable association with schema 1 lines, spans, widths, and block metadata. No stdout or ANSI. |
 | `--features` | Print feature/schema tokens for capability detection. |
 | `-w N`, `--width N` | Width in terminal cells, 1–4096. Defaults to stdout's terminal width, or 80. |
+| `--width-policy NAME` | `unicode` (default) or `wcwidth-sum` compatibility accounting; both keep graphemes intact. |
+| `--cluster-styles MODE` | `preserve` (default) or `first-base` to use one semantic style per grapheme. |
 | `-c MODE`, `--color MODE` | `auto`, `always`, or `never`. |
 | `--plain` | Disable ANSI styling, keeping the formatted document. |
 | `--dialect NAME` | `gfm` (default) or `commonmark`. |
@@ -112,7 +114,19 @@ documents end in a newline.
 
 The [structured API reference](docs/structured-output.md) documents all keys,
 style bit flags, code metadata, cell measurement, and limits, with examples.
-`zmdown --features` advertises `spans=1` for this schema.
+`zmdown --features` advertises `spans=1` and the supported width/style choices.
+Applications whose drawing backend sums scalar widths can opt in independently:
+
+```zsh
+zmdown --spans document --width 78 \
+  --width-policy wcwidth-sum --cluster-styles first-base --text "$message"
+```
+
+`wcwidth-sum` sums each scalar's locale `wcwidth` (negative results count as one),
+without forcing emoji to two cells. `first-base` applies the first base
+character's flags to the whole grapheme, falling back to its first scalar when
+no base exists. These are compatibility choices, not a guarantee about every
+curses implementation or terminal; the backend must still clip whole graphemes.
 
 Scalar output variables must be simple names (`[A-Za-z_][A-Za-z0-9_]*`). Special,
 readonly, array, numeric, tied, case-converting, and justification-formatted
@@ -148,7 +162,7 @@ footnotes, and additional Markdown extensions are not implemented.
 
 Use a UTF-8 locale. Wrapping preserves Unicode 17 extended grapheme clusters,
 including combining marks, emoji modifiers, flags, and ZWJ sequences. Cluster
-width is the maximum locale `wcwidth` of its scalars, with specified emoji
+width defaults to the maximum locale `wcwidth` of its scalars, with specified emoji
 clusters using two cells. A cluster that cannot fit causes atomic rendering
 failure. Ambiguous widths and terminal-specific shaping can still differ;
 see the [exact measurement policy](docs/structured-output.md#graphemes-and-cell-measurement).
@@ -162,21 +176,24 @@ These bound native allocations and fail with a diagnostic.
 
 ## Verification and internals
 
-`make test` runs 31 actual builtin tests, including PTY behavior and native
+`make test` runs 35 actual builtin tests, including PTY behavior and native
 structured parameters, three build-diagnostic tests, and the 652-example CommonMark 0.31.2 corpus. Parser conformance compares normalized HTML
 through MD4C's test-only HTML renderer; code whitespace stays significant.
 The terminal renderer separately runs those inputs at four widths with and
 without color, checking cell budgets, UTF-8, and terminal-control handling.
-Another 2,608 layouts verify that ordered spans reconstruct plain rows exactly.
+Another 10,432 layouts verify that ordered spans reconstruct plain rows exactly
+across all four width/style combinations.
 All 766 Unicode 17 grapheme-boundary corpus cases pass; tests also check emoji
-widths, cross-style combining clusters, code metadata, and atomic failures.
+widths, negative scalar widths, cross-style and combining-only clusters, code
+metadata, tab stops, large cluster widths, and atomic failures.
 The Unicode data hashes and generated table reproducibility are verified.
 These checks do not compare screenshots or guarantee identical font shaping
 across terminals.
 
 `make sanitize` runs deterministic malformed-input and Unicode table stress
 tests with AddressSanitizer and UndefinedBehaviorSanitizer: 4,000 deterministic
-inputs and 99 Unicode table widths in both scalar and structured modes. If the default
+inputs and 99 Unicode table widths across all four policy combinations in
+both scalar and structured modes. If the default
 compiler lacks sanitizer runtimes, use `make sanitize SANITIZER_CC=clang` with
 an available Clang toolchain.
 

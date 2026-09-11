@@ -7,11 +7,19 @@
 #define ZMDOWN_INPUT_LIMIT (4u * 1024u * 1024u)
 #define ZMDOWN_OUTPUT_LIMIT (32u * 1024u * 1024u)
 
+enum zmd_width_policy { ZMD_WIDTH_UNICODE, ZMD_WIDTH_WCWIDTH_SUM };
+enum zmd_cluster_styles { ZMD_STYLES_PRESERVE, ZMD_STYLES_FIRST_BASE };
+#define ZMDOWN_SUM_WIDTH_POLICY "unicode-17.0.0-egc-wcwidth-sum"
+
+/* Zero-initialize before setting options; new policy fields default to zero.
+ * This development C API requires callers to rebuild against this header. */
 struct zmd_options {
     unsigned width; /* 1..4096 terminal cells */
     int color;      /* emit SGR styling */
     int gfm;        /* tables, task lists, strikethrough, permissive autolinks */
     int links;      /* include link destinations */
+    enum zmd_width_policy width_policy;
+    enum zmd_cluster_styles cluster_styles;
 };
 
 /* On failure, output is NULL. On success the caller owns malloc'd output.

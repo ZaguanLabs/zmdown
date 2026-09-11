@@ -10,8 +10,9 @@ static uint32_t state=0x1badd00d;
 static unsigned random_u32(void) {
     state ^= state<<13; state ^= state>>17; state ^= state<<5; return state;
 }
-static void check(const char *input, size_t size, unsigned width, int color) {
-    struct zmd_options options={width,color,1,1};
+static void check_policy(const char *input, size_t size, unsigned width, int color,
+                         enum zmd_width_policy policy, enum zmd_cluster_styles styles) {
+    struct zmd_options options={width,color,1,1,policy,styles};
     char *output=NULL; size_t length=0; const char *error=NULL;
     int rc=zmd_render(input,size,&options,&output,&length,&error);
     struct zmd_document *document=NULL;
@@ -47,6 +48,10 @@ static void check(const char *input, size_t size, unsigned width, int color) {
     }
     free(output);
 }
+static void check(const char *input, size_t size, unsigned width, int color) {
+    for (int policy=0;policy<2;++policy) for (int styles=0;styles<2;++styles)
+        check_policy(input,size,width,color,(enum zmd_width_policy)policy,(enum zmd_cluster_styles)styles);
+}
 int main(void) {
     char buffer[2048];
     const char alphabet[]="abc XYZ0123*_*`~\\[]()!<>|:#&;=+-\n\t\r\033\a";
@@ -59,6 +64,6 @@ int main(void) {
     }
     const char *table="| A | B |\n|---|---|\n| **界👩‍💻🇳🇴** | `é\ttext` |\n";
     for (unsigned width=1;width<100;++width) check(table,strlen(table),width,1);
-    puts("4,000 deterministic inputs and 99 Unicode table widths passed in scalar and structured modes");
+    puts("4,000 deterministic inputs and 99 Unicode table widths passed across four policy combinations in scalar and structured modes");
     return 0;
 }

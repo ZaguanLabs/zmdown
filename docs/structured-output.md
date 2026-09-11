@@ -23,8 +23,8 @@ done
 Declare the destination with `local -A` or `typeset -A` before calling. The
 module replaces its entire value on success. It writes nothing to stdout,
 including with `--color always`; all text values are free of ANSI escapes.
-`--spans` accepts the same input, width, dialect, and link options as scalar
-rendering, and excludes `--variable`.
+`--spans` accepts the same input, width, width-policy, cluster-style, dialect,
+and link options as scalar rendering, and excludes `--variable`.
 
 The destination must be a simple name referring to an ordinary writable
 association. Missing, scalar, indexed-array, special, tied, readonly, and
@@ -43,12 +43,19 @@ features=$(zmdown --features 2>/dev/null) || return 1
 [[ " $features " == *' spans=1 '* ]] || return 1
 ```
 
-The space-separated tokens currently are `spans=1`, `code-blocks=1`,
-`graphemes=17.0.0`, and
-`width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2`. Older builds reject the
-option. Consumers should check `document[schema]` too, ignore unknown keys,
-and require a supported schema before interpreting entries. No JSON decoding
-or additional module is involved.
+`--features` prints space-separated tokens, with comma-separated lists where
+multiple choices are supported:
+
+```text
+spans=1 code-blocks=1 graphemes=17.0.0 width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2 width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base
+```
+
+`width-policy` identifies the unchanged default; `width-policies` and
+`cluster-styles` advertise supported option values, not the current selection.
+Builds predating these choices omit the new tokens; the earliest builds reject
+`--features`. Consumers should check `document[schema]` and the selected policy
+metadata too, ignore unknown keys, and require supported choices before
+interpreting entries. No JSON decoding or additional module is involved.
 
 ## Association keys
 
@@ -59,7 +66,9 @@ iteration order has no meaning; use the counts and numbered keys.
 | --- | --- |
 | `schema` | `1` |
 | `width` | Requested maximum terminal cells per rendered row |
-| `width_policy` | `unicode-17.0.0-egc-max-wcwidth-emoji2` |
+| `width_policy` | Versioned measurement identifier: `unicode-17.0.0-egc-max-wcwidth-emoji2` or `unicode-17.0.0-egc-wcwidth-sum` |
+| `width_policy_name` | Selected option value: `unicode` or `wcwidth-sum` |
+| `cluster_styles` | Selected option value: `preserve` or `first-base` |
 | `line_count` | Number of rendered rows, including blank separator rows |
 | `block_count` | Number of parsed blocks, including structural containers |
 | `style,NAME` | Bit value for a semantic style, listed below |
@@ -140,8 +149,9 @@ and Indic conjuncts remain together. A cluster that cannot fit causes the
 whole render to fail before assignment or stdout output. Structural prefixes
 are omitted when they would consume the entire width, as in scalar rendering.
 
-The policy `unicode-17.0.0-egc-max-wcwidth-emoji2` assigns a cluster the maximum
-of its scalars' locale-dependent `wcwidth` values (negative values become 1).
+The default `--width-policy unicode` (`unicode-17.0.0-egc-max-wcwidth-emoji2`)
+assigns a cluster the maximum of its scalars' locale-dependent `wcwidth` values
+(negative values become 1).
 Clusters containing an Emoji_Presentation scalar, an extended pictograph with
 VS16, or a keycap sequence use two cells. Standalone combining clusters can
 have zero cells. This deterministic policy is not a promise about every
@@ -149,11 +159,73 @@ terminal: ambiguous characters follow the current locale, VS15 does not undo
 a default emoji's two-cell width, and shaping/fonts can differ. Use a UTF-8
 locale; the core does not change the process locale.
 
-If a Markdown style boundary occurs inside a grapheme, both semantic styles
-are preserved. The first scalar's span receives the cluster's entire width;
-continuation spans contribute zero cells. They must be emitted together at
-the same row position, not remeasured or independently wrapped. UTF-8 scalar
-bytes are never split across spans.
+### Compatibility width policy
+
+`--width-policy wcwidth-sum` sums the locale-dependent `wcwidth` of every
+constituent scalar in each extended grapheme. Each negative result contributes
+**one cell**; zero-width scalars contribute zero. Emoji get no special width
+override. The versioned identifier is `unicode-17.0.0-egc-wcwidth-sum`.
+
+The entire cluster remains indivisible. In a UTF-8 locale where woman and
+laptop each have width 2 and ZWJ has width 0, `👩‍💻` needs four cells:
+
+```zsh
+local -A document
+zmdown --spans document --width 78 \
+  --width-policy wcwidth-sum --cluster-styles first-base \
+  --text "$markdown" || return
+[[ $document[width_policy_name] == wcwidth-sum &&
+   $document[width_policy] == unicode-17.0.0-egc-wcwidth-sum &&
+   $document[cluster_styles] == first-base ]] || return 1
+```
+
+At width two, that cluster causes atomic failure under `wcwidth-sum`; it fits
+intact under the default policy. A keycap sequence can instead be narrower
+under `wcwidth-sum`, because it has no forced two-cell emoji presentation.
+This is a compatibility policy for drawing backends that sum scalar widths,
+including some curses application paths, not a guarantee about every curses
+implementation, locale, or terminal. No backend library is linked or probed.
+
+The selected policy applies to plain/ANSI layout, structured output, table
+column sizing and wrapping, tab expansion, and all reported cell counts.
+Generated ASCII indentation and borders contribute one cell per character in
+both policies. Tabs expand to four-cell stops relative to the unwrapped
+content line (excluding generated indentation); tab stops therefore use the
+selected policy's content width. Code metadata keeps its pre-layout text.
+Unsupported policy/mode values return status 2 before input is read or a
+destination is changed.
+
+### Styles inside a grapheme
+
+The independent `--cluster-styles preserve` default retains each scalar's
+semantic style flags, even when a Markdown style boundary falls inside a
+grapheme. Under `unicode`, the first scalar's span receives the whole cluster's
+width and continuation spans contribute zero. Under `wcwidth-sum`, each span
+receives its own scalars' contributions, using the same negative-width rule.
+In either policy, the span counts sum to the row's count. Such spans must be
+drawn together without introducing a wrap inside their shared grapheme.
+
+Opt into `--cluster-styles first-base` for a backend needing one style per
+cluster. Every scalar in the grapheme receives the semantic flags of its first
+base character. Here, a base is the first scalar whose Unicode
+Grapheme_Cluster_Break property is **not** Extend, ZWJ, SpacingMark, or Prepend.
+This skips combining marks, variation selectors, skin-tone modifiers, joiners,
+and prepend characters. If there is no base, including a combining-only
+cluster, the first scalar's style is used. Flags are selected as a complete
+bitmask, so strong-plus-emphasis combinations survive.
+
+For example, `**e**` followed by a combining acute accent becomes one strong
+`é` grapheme. Conversely, an unstyled `e` followed by a strong combining accent
+becomes entirely unstyled. Only styles are normalized: text, grapheme
+boundaries, layout, and code metadata remain unchanged. The decision is made
+on the full rendered row, including generated indentation and table padding.
+Both ANSI and structured output honor the mode; ANSI emits no style change
+inside a normalized grapheme. Adjacent graphemes with the same style may share
+a span. UTF-8 scalar bytes are never split across spans.
+
+The drawing backend remains responsible for respecting whole-grapheme
+boundaries during its own clipping. These options do not provide or configure
+a backend clipping operation.
 
 ## Bounds and C API
 
@@ -161,7 +233,10 @@ In addition to the renderer's shared limits, structured output permits at
 most 100,000 rows, 200,000 spans, 500,000 key/value pairs, and 32 MiB of combined
 key/value strings including terminators. Counts include generated metadata.
 A smaller input can exceed these limits when laid out at a very narrow width.
-There is no truncation or partial result. Zsh's parameter representation adds
+`first-base` also uses the 100,000-row and 200,000-span limits for its temporary
+row records, including in scalar output. Records before and after normalization
+must fit these bounds. There is no truncation or partial result.
+Zsh's parameter representation adds
 allocation overhead beyond the bounded C strings and record arrays.
 
 The independently testable C interface is `zmd_render_document()` in
@@ -169,3 +244,11 @@ The independently testable C interface is `zmd_render_document()` in
 UTF-8 key/value strings and a count of pairs; release it using
 `zmd_document_free()`. On failure the result pointer is NULL. No Zsh or terminal
 library is needed by the C core.
+
+Initialize `struct zmd_options` to zero before setting its fields. Select
+`ZMD_WIDTH_UNICODE` (0) or `ZMD_WIDTH_WCWIDTH_SUM` (1) in `width_policy`, and
+`ZMD_STYLES_PRESERVE` (0) or `ZMD_STYLES_FIRST_BASE` (1) in `cluster_styles`.
+Invalid enum values fail without returning a result. These fields extend the
+development C options struct; C/FFI consumers must rebuild/update their struct
+layout against the current header. The Zsh command defaults and schema 1's
+existing default fields remain compatible; policy metadata is additive.

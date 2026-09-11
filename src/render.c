@@ -39,10 +39,9 @@ struct context {
     struct rendered_line *lines;
     size_t span_count, span_capacity, line_count, line_capacity;
     unsigned block_count, active_block, style, label;
-    int line_open;
-
+    int line_open, collect;
 };
-struct glyph { char bytes[4]; unsigned char length, width, style, kind; unsigned cp; size_t end; };
+struct glyph { char bytes[4]; unsigned char length, style, kind; unsigned cp, width; size_t end; };
 enum { NORMAL, SPACE, BREAK, TAB };
 struct glyphs { struct glyph *items; size_t count, capacity; };
 struct prefix { char first[1024], rest[1024]; int pending; };
@@ -98,7 +97,7 @@ static void collect_output(struct context *c, const char *text, size_t length) {
 static void output(struct context *c, const char *text, size_t length) {
     if (reserve(c, (void **)&c->output.data, &c->output.capacity,
                 c->output.length + length + 1, 1, ZMDOWN_OUTPUT_LIMIT)) return;
-    if (c->document) collect_output(c,text,length);
+    if (c->collect) collect_output(c,text,length);
     if (c->error) return;
     memcpy(c->output.data + c->output.length, text, length);
     c->output.length += length;
@@ -221,7 +220,7 @@ static unsigned decode(const unsigned char *s, size_t length, size_t *used) {
     return cp;
 }
 static void push_cp(struct context *c, struct glyphs *v, unsigned cp, unsigned style, int literal) {
-    struct glyph g = {{0},0,0,0,NORMAL,0,0};
+    struct glyph g = { .kind=NORMAL };
     int width;
     if (c->error) return;
     if (cp == '\n') { g.bytes[0]='\n'; g.length=1; g.kind=BREAK; }
@@ -373,9 +372,9 @@ static int extend_prefix(struct context *c, struct prefix *p, const char *first,
     strcpy(p->first,base); strcat(p->first,first); strcat(p->rest,rest); p->pending=1;
     return 0;
 }
-/* Width is assigned to the first scalar of each complete cluster. Styles on
- * later scalars remain intact; their cell contribution is zero. */
-static void cluster_glyphs(struct glyphs *v) {
+/* Layout assigns each cluster width to its first scalar and advances over
+ * the whole cluster at once. Semantic styles remain untouched here. */
+static void cluster_glyphs(struct context *c, struct glyphs *v) {
     struct zmd_grapheme_state state={0};
     size_t start=0, i;
     unsigned width=0; int emoji=0, pictographic=0, variation=0, keycap=0;
@@ -383,19 +382,21 @@ static void cluster_glyphs(struct glyphs *v) {
         int boundary=i==v->count || zmd_grapheme_break(&state,v->items[i].cp);
         if (boundary && i>start) {
             size_t j;
-            if (emoji || (pictographic && variation) || keycap) width=2;
+            if (c->options.width_policy==ZMD_WIDTH_UNICODE &&
+                (emoji || (pictographic && variation) || keycap)) width=2;
             for (j=start;j<i;++j) {
                 v->items[j].width=0; v->items[j].end=i;
                 if (i>start+1 && v->items[j].kind==SPACE) v->items[j].kind=NORMAL;
             }
-            v->items[start].width=(unsigned char)width;
+            v->items[start].width=width;
             start=i; width=0; emoji=pictographic=variation=keycap=0;
         }
         if (i<v->count) {
             struct glyph *g=&v->items[i];
             int w=(g->kind==BREAK || g->kind==TAB) ? 0 : wcwidth((wchar_t)g->cp);
             if (w<0) w=1;
-            if ((unsigned)w>width) width=(unsigned)w;
+            if (c->options.width_policy==ZMD_WIDTH_WCWIDTH_SUM) width+=(unsigned)w;
+            else if ((unsigned)w>width) width=(unsigned)w;
             emoji |= zmd_emoji_presentation(g->cp);
             pictographic |= zmd_extended_pictographic(g->cp);
             variation |= g->cp==0xfe0f;
@@ -406,7 +407,7 @@ static void cluster_glyphs(struct glyphs *v) {
 }
 static void expand_tabs(struct context *c, struct glyphs *v) {
     struct glyphs result={0}; unsigned column=0; size_t i;
-    cluster_glyphs(v);
+    cluster_glyphs(c,v);
     for (i=0;i<v->count && v->items[i].kind!=TAB;++i) {}
     if (i==v->count) return;
     for (i=0;i<v->count && !c->error;++i) {
@@ -420,7 +421,7 @@ static void expand_tabs(struct context *c, struct glyphs *v) {
             if (g.kind==BREAK) column=0; else column+=g.width;
         }
     }
-    free(v->items); *v=result; cluster_glyphs(v);
+    free(v->items); *v=result; cluster_glyphs(c,v);
 }
 static struct row next_row(struct context *c, const struct glyphs *v, size_t *position,
                             unsigned width, int literal) {
@@ -701,17 +702,55 @@ static void glyph_pair(struct context *c, struct glyphs *v, unsigned id, const c
     }
     pair(c,text,length,"block,%u,%s",id,field); free(text);
 }
+/* Normalize styles only after layout: generated indentation and table padding
+ * may share a grapheme with a leading combining mark or trailing prepend. */
+static void normalize_cluster_styles(struct glyphs *v) {
+    size_t start=0;
+    while (start<v->count) {
+        size_t end=v->items[start].end, base=start, j;
+        for (j=start;j<end;++j) if (zmd_grapheme_base(v->items[j].cp)) { base=j; break; }
+        for (j=start;j<end;++j) v->items[j].style=v->items[base].style;
+        start=end;
+    }
+}
+static void normalized_output(struct context *c, int color) {
+    struct context result={0}; size_t i;
+    result.options=c->options; result.options.color=color;
+    result.collect=c->document!=NULL;
+    for (i=0;i<c->line_count && !c->error && !result.error;++i) {
+        struct rendered_line *line=&c->lines[i]; struct glyphs text={0}; size_t j;
+        for (j=0;j<line->count && !c->error;++j) {
+            struct rendered_span *span=&c->spans[line->first+j];
+            add_text(c,&text,c->output.data+span->start,span->length,span->style,1);
+        }
+        cluster_glyphs(c,&text); normalize_cluster_styles(&text);
+        result.active_block=line->block; result.label=line->label;
+        emit_range(&result,&text,0,text.count); puts_out(&result,"\n");
+        free(text.items);
+    }
+    if (!result.error) output(&result,"",0);
+    free(c->output.data); free(c->spans); free(c->lines);
+    c->output=result.output; c->spans=result.spans; c->lines=result.lines;
+    c->span_count=result.span_count; c->span_capacity=result.span_capacity;
+    c->line_count=result.line_count; c->line_capacity=result.line_capacity;
+    c->line_open=result.line_open;
+    if (result.error) fail(c,result.error);
+}
 /* Measure the final row, including clusters touching generated padding.
- * This also assigns cross-style cluster widths to their first scalar's span. */
+ * Sum mode reports scalar contributions per span; the default assigns a
+ * whole cluster's width to the span containing its first scalar. */
 static void measure_line(struct context *c, struct rendered_line *line) {
     struct glyphs glyphs={0}; size_t i, offset=line->start, span=line->first;
     add_text(c,&glyphs,c->output.data+line->start,line->length,0,1);
-    cluster_glyphs(&glyphs);
+    cluster_glyphs(c,&glyphs);
     for (i=0;i<glyphs.count && !c->error;++i) {
         while (span<line->first+line->count &&
                offset>=c->spans[span].start+c->spans[span].length) ++span;
         if (span==line->first+line->count) { fail(c,"invalid structured span boundary"); break; }
-        c->spans[span].cells+=glyphs.items[i].width;
+        if (c->options.width_policy==ZMD_WIDTH_WCWIDTH_SUM) {
+            int width=wcwidth((wchar_t)glyphs.items[i].cp);
+            c->spans[span].cells+=width<0 ? 1u : (unsigned)width;
+        } else c->spans[span].cells+=glyphs.items[i].width;
         line->cells+=glyphs.items[i].width; offset+=glyphs.items[i].length;
     }
     free(glyphs.items);
@@ -720,7 +759,12 @@ static void measure_line(struct context *c, struct rendered_line *line) {
 static void collect_document(struct context *c) {
     size_t i,j; struct node *n;
     pair(c,ZMDOWN_SCHEMA_VERSION,strlen(ZMDOWN_SCHEMA_VERSION),"schema");
-    pair(c,ZMDOWN_WIDTH_POLICY,strlen(ZMDOWN_WIDTH_POLICY),"width_policy");
+    const char *policy=c->options.width_policy==ZMD_WIDTH_WCWIDTH_SUM ? ZMDOWN_SUM_WIDTH_POLICY : ZMDOWN_WIDTH_POLICY;
+    const char *policy_name=c->options.width_policy==ZMD_WIDTH_WCWIDTH_SUM ? "wcwidth-sum" : "unicode";
+    const char *styles=c->options.cluster_styles==ZMD_STYLES_FIRST_BASE ? "first-base" : "preserve";
+    pair(c,policy,strlen(policy),"width_policy");
+    pair(c,policy_name,strlen(policy_name),"width_policy_name");
+    pair(c,styles,strlen(styles),"cluster_styles");
     number_pair(c,c->options.width,"width");
     number_pair(c,c->line_count,"line_count");
     number_pair(c,c->block_count,"block_count");
@@ -773,8 +817,15 @@ static int render(const char *input, size_t length, const struct zmd_options *op
     *result=NULL; *result_length=0; *error=NULL;
     if (length>ZMDOWN_INPUT_LIMIT) { *error="input exceeds 4 MiB"; return 1; }
     if (!options || !options->width || options->width>4096) { *error="width must be between 1 and 4096"; return 1; }
+    if (options->width_policy!=ZMD_WIDTH_UNICODE && options->width_policy!=ZMD_WIDTH_WCWIDTH_SUM) {
+        *error="unsupported width policy"; return 1;
+    }
+    if (options->cluster_styles!=ZMD_STYLES_PRESERVE && options->cluster_styles!=ZMD_STYLES_FIRST_BASE) {
+        *error="unsupported cluster styles"; return 1;
+    }
     c.options=*options; c.document=document;
-    if (document) c.options.color=0;
+    c.collect=document || options->cluster_styles==ZMD_STYLES_FIRST_BASE;
+    if (c.collect) c.options.color=0;
     parser.flags=options->gfm ? MD_DIALECT_GITHUB : MD_DIALECT_COMMONMARK;
     parser.enter_block=enter_block; parser.leave_block=leave_block;
     parser.enter_span=enter_span; parser.leave_span=leave_span; parser.text=text_callback;
@@ -783,6 +834,8 @@ static int render(const char *input, size_t length, const struct zmd_options *op
     if (!c.error && c.root) render_block(&c,c.root,&prefix);
     /* Ensure even an empty successful result is an owned, terminated string. */
     if (!c.error) output(&c,"",0);
+    if (!c.error && options->cluster_styles==ZMD_STYLES_FIRST_BASE)
+        normalized_output(&c,document ? 0 : options->color);
     if (!c.error && document) collect_document(&c);
     free(c.spans); free(c.lines);
     while ((n=c.allocated)) {

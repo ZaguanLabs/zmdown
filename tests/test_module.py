@@ -1,5 +1,6 @@
 """Exercise the real builtin in isolated shells, including a real PTY."""
 import errno
+import ctypes
 import fcntl
 import os
 from pathlib import Path
@@ -49,10 +50,14 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(len(fields) % 2, 0)
         return dict(zip(fields[::2], fields[1::2]))
 
-    def assert_document(self, text, width=80):
-        d = self.document(text, "--width", str(width), "--color", "always")
+    def assert_document(self, text, width=80, policy="unicode", cluster_styles="preserve"):
+        options = ("--width", str(width), "--width-policy", policy, "--cluster-styles", cluster_styles)
+        d = self.document(text, *options, "--color", "always")
         self.assertEqual(d["schema"], "1")
-        self.assertEqual(d["width_policy"], "unicode-17.0.0-egc-max-wcwidth-emoji2")
+        self.assertEqual(d["width_policy"], "unicode-17.0.0-egc-" +
+                         ("wcwidth-sum" if policy == "wcwidth-sum" else "max-wcwidth-emoji2"))
+        self.assertEqual(d["width_policy_name"], policy)
+        self.assertEqual(d["cluster_styles"], cluster_styles)
         rows = []
         for i in range(1, int(d["line_count"])+1):
             key = f"line,{i}"
@@ -61,9 +66,107 @@ class ModuleTests(unittest.TestCase):
             self.assertEqual(sum(int(d[s+",cells"]) for s in spans), int(d[key+",cells"]))
             self.assertLessEqual(int(d[key+",cells"]), width)
             rows.append(d[key+",text"])
-        self.assertEqual("".join(row+"\n" for row in rows), self.good(text, "--width", str(width)))
+        self.assertEqual("".join(row+"\n" for row in rows), self.good(text, *options))
         self.assertFalse(any("\x1b" in value for value in d.values()))
         return d
+
+    def test_wcwidth_sum_graphemes(self):
+        libc = ctypes.CDLL(None)
+        libc.wcwidth.argtypes = [ctypes.c_wchar]
+        libc.wcwidth.restype = ctypes.c_int
+        clusters = ("e\u0301", "👩‍💻", "👍🏽", "🇳🇴", "👨‍👩‍👧‍👦", "❤️", "1️⃣", "क्ष")
+        self.assertEqual(sum(max(0, libc.wcwidth(cp)) for cp in "👩‍💻"), 4)
+        for cluster in clusters:
+            expected = sum(w if (w := libc.wcwidth(cp)) >= 0 else 1 for cp in cluster)
+            for mode in ("preserve", "first-base"):
+                with self.subTest(cluster=cluster, mode=mode):
+                    d = self.assert_document(cluster+cluster, expected, "wcwidth-sum", mode)
+                    self.assertEqual(d["line_count"], "2")
+                    self.assertEqual(d["line,1,text"], cluster)
+                    self.assertEqual(d["line,1,cells"], str(expected))
+                    if expected > 1:
+                        p = render(cluster, "--width-policy", "wcwidth-sum", "--width", str(expected-1),
+                                   "--cluster-styles", mode, "--color", "always")
+                        self.assertEqual(p.returncode, 1)
+                        self.assertEqual(p.stdout, b"")
+        self.assertEqual(self.good("👩‍💻", "--width", "2"), "👩‍💻\n")
+        self.assertEqual(self.good("1️⃣", "--width", "1", "--width-policy", "wcwidth-sum"), "1️⃣\n")
+        # A long single cluster must not overflow a byte-sized width field.
+        long_cluster = "👩" + "\u200d👩" * 129
+        self.assertEqual(self.assert_document(long_cluster, 260, "wcwidth-sum")["line,1,cells"], "260")
+        self.assertEqual(render(long_cluster, "--width", "4", "--width-policy", "wcwidth-sum").returncode, 1)
+        # U+0378 is unassigned: negative wcwidth contributes one cell.
+        self.assertEqual(libc.wcwidth("\u0378"), -1)
+        self.assertEqual(self.assert_document("\u0378", 1, "wcwidth-sum")["line,1,cells"], "1")
+
+    def test_policy_failures_are_atomic(self):
+        for options, expected in ((("--width-policy", "unknown"), 2),
+                                  (("--cluster-styles", "unknown"), 2),
+                                  (("--width-policy", "wcwidth-sum", "--width", "2"), 1)):
+            for destination in ("--spans", "--variable"):
+                declaration = 'typeset -A output=(keep old)' if destination == '--spans' else 'typeset output=old'
+                p = shell(
+                          declaration + '; before=${(kv)output}; zmdown "$@" --text 👩‍💻; '
+                          'rc=$?; print -r -- $rc; [[ ${(kv)output} == $before ]]',
+                          destination, 'output', *options)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(p.stdout, str(expected).encode()+b'\n')
+        p = shell('zmdown --features')
+        self.assertIn(b'width-policies=unicode,wcwidth-sum', p.stdout.split())
+        self.assertIn(b'cluster-styles=preserve,first-base', p.stdout.split())
+        for option in ('--width-policy', '--cluster-styles'):
+            p = render('hi', option)
+            self.assertEqual(p.returncode, 2)
+            self.assertEqual(p.stdout, b'')
+
+    def test_first_base_styles(self):
+        cases = [("***e***\u0301", "e\u0301", 3), ("**e**\u0301", "e\u0301", 1), ("e**\u0301**", "e\u0301", 0),
+                 ("`👩`\u200d💻", "👩‍💻", 4), ("\u0600**A**", "\u0600A", 1),
+                 ("**\u0301**\u0308", "\u0301\u0308", 1), ("**क**्ष", "क्ष", 1)]
+        for policy in ('unicode', 'wcwidth-sum'):
+            for markdown, text, style in cases:
+                with self.subTest(policy=policy, markdown=markdown):
+                    preserve = self.assert_document(markdown, 20, policy)
+                    d = self.assert_document(markdown, 20, policy, 'first-base')
+                    self.assertEqual(d['line,1,text'], text)
+                    self.assertEqual(d['line,1,span_count'], '1')
+                    self.assertEqual(d['line,1,span,1,style'], str(style))
+                    self.assertGreater(int(preserve['line,1,span_count']), 1)
+                    ansi = self.good(markdown, '--width-policy', policy, '--cluster-styles', 'first-base',
+                                     '--color', 'always')
+                    self.assertIn(text, ansi)  # No SGR transitions inside the cluster.
+        preserve = self.assert_document('`👩`\u200d💻', 4, 'wcwidth-sum')
+        self.assertEqual(preserve['line,1,span,1,cells'], '2')
+        self.assertEqual(preserve['line,1,span,2,cells'], '2')
+        # Include generated indentation in the first-base decision.
+        d = self.assert_document('- **\u0301**x', 20, 'wcwidth-sum', 'first-base')
+        self.assertEqual(d['line,1,text'], '- \u0301x')
+        self.assertEqual(d['line,1,span_count'], '1')
+        self.assertEqual(d['line,1,span,1,style'], '0')
+
+    def test_width_policy_layout_consistency(self):
+        samples = ["- 👩‍💻 more\n  - **👍🏽**", "> 👩‍💻 x", "---", "",
+                   "| **A** | B |\n|---|---|\n| `👩`\u200d💻 | `👍🏽` |",
+                   "| 👩‍💻 |\n|---|\n| 🇳🇴 |", "```zsh\n👩‍💻\tX\n```"]
+        libc = ctypes.CDLL(None)
+        libc.wcwidth.argtypes = [ctypes.c_wchar]
+        for policy in ('unicode', 'wcwidth-sum'):
+            for mode in ('preserve', 'first-base'):
+                for width in (8, 16, 30):
+                    for text in samples:
+                        with self.subTest(policy=policy, mode=mode, width=width, text=text):
+                            d = self.assert_document(text, width, policy, mode)
+                            if policy == 'wcwidth-sum':
+                                for key, value in d.items():
+                                    if key.startswith('line,') and key.endswith(',text'):
+                                        expected = sum(w if (w := libc.wcwidth(cp)) >= 0 else 1 for cp in value)
+                                        self.assertEqual(int(d[key[:-4]+'cells']), expected)
+        default = self.assert_document('```\n👩‍💻\tX\n```', 20)
+        summed = self.assert_document('```\n👩‍💻\tX\n```', 20, 'wcwidth-sum')
+        self.assertEqual(default['line,1,text'], '  👩‍💻  X')
+        self.assertEqual(summed['line,1,text'], '  👩‍💻    X')
+        self.assertEqual(default['line,1,cells'], '7')
+        self.assertEqual(summed['line,1,cells'], '11')
 
     def test_structured_semantics_and_reconstruction(self):
         samples = ["# Version **1**\n\nA ***nested*** ~~deletion~~ and [link](https://example.org).",

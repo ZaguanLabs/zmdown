@@ -24,3 +24,32 @@ for lineno, line in enumerate((root / 'vendor/unicode/GraphemeBreakTest.txt').re
         assert actual == expected, (lineno, hex(cp), tokens)
     count += 1
 print(f'Unicode 17.0.0: {count} extended grapheme boundary cases passed')
+
+# Check every packed-table page/offset against the original vendor ranges,
+# independently of the generator's page interning and bit packing.
+base = bytearray([1]) * 0x110000
+pictographic = bytearray(0x110000)
+presentation = bytearray(0x110000)
+for filename in ('GraphemeBreakProperty.txt', 'emoji-data.txt'):
+    for line in (root / 'vendor/unicode' / filename).read_text().splitlines():
+        fields = [s.strip() for s in line.split('#')[0].split(';')]
+        if len(fields) < 2:
+            continue
+        bounds, prop = fields[:2]
+        a, b = (int(x, 16) for x in (bounds.split('..')[0], bounds.split('..')[-1]))
+        if filename == 'GraphemeBreakProperty.txt' and prop in ('Extend', 'ZWJ', 'SpacingMark', 'Prepend'):
+            base[a:b+1] = bytes(b-a+1)
+        elif prop == 'Extended_Pictographic':
+            pictographic[a:b+1] = bytes([1]) * (b-a+1)
+        elif prop == 'Emoji_Presentation':
+            presentation[a:b+1] = bytes([1]) * (b-a+1)
+for name, expected in (('zmd_grapheme_base', base), ('zmd_extended_pictographic', pictographic),
+                       ('zmd_emoji_presentation', presentation)):
+    function = getattr(lib, name)
+    function.argtypes = [ctypes.c_uint]
+    function.restype = ctypes.c_int
+    for cp, value in enumerate(expected):
+        assert function(cp) == value, (name, hex(cp))
+    assert function(0x110000) == (name == 'zmd_grapheme_base')
+    assert function(0xffffffff) == (name == 'zmd_grapheme_base')
+print('Unicode properties: all 1,114,112 code points match base and both emoji properties')

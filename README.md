@@ -187,15 +187,23 @@ All 766 Unicode 17 grapheme-boundary corpus cases pass; tests also check emoji
 widths, negative scalar widths, cross-style and combining-only clusters, code
 metadata, tab stops, large cluster widths, and atomic failures.
 The Unicode data hashes and generated table reproducibility are verified.
+The base-character and both emoji properties are also checked against the
+original vendor ranges at all 1,114,112 Unicode code points.
 These checks do not compare screenshots or guarantee identical font shaping
 across terminals.
 
 `make sanitize` runs deterministic malformed-input and Unicode table stress
 tests with AddressSanitizer and UndefinedBehaviorSanitizer: 4,000 deterministic
 inputs and 99 Unicode table widths across all four policy combinations in
-both scalar and structured modes. If the default
+both scalar and structured modes, plus large allocations and glyph/node/input
+limit boundaries. If the default
 compiler lacks sanitizer runtimes, use `make sanitize SANITIZER_CC=clang` with
 an available Clang toolchain.
+
+`make bench` measures the standalone core and matching Zsh builtin, writing
+sample timings to `.build/bench/results.json`. See the
+[profiling report](docs/performance.md) for measured improvements, benchmark
+methodology, reproduction commands, and exact baseline comparison coverage.
 
 `src/zmdown.c` implements the shell boundary; `src/render.c` implements a
 per-call document tree, text normalization, cell layout, tables, and both ANSI

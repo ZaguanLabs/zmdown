@@ -131,14 +131,12 @@ static int read_input(int fd, char **input, size_t *length) {
 static int
 bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
 {
-    struct zmd_options options={80,0,1,1,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE};
+    struct zmd_options options={0,0,1,1,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE};
     char *target=NULL, *spans=NULL, *literal=NULL, *file=NULL, *input=NULL, *rendered=NULL;
     size_t input_length=0, rendered_length=0;
     const char *error=NULL;
     struct zmd_document *document=NULL;
     int color=-1, end_options=0, rc=0, fd=0, meta_length=0;
-    struct winsize size;
-    if (!ioctl(1,TIOCGWINSZ,&size) && size.ws_col && size.ws_col<=4096) options.width=size.ws_col;
     for (;*args;++args) {
         char *arg=*args, *value=NULL;
         if (!end_options && !strcmp(arg,"--")) { end_options=1; continue; }
@@ -203,9 +201,17 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
     if (target && !valid_target(target)) {
         zwarnnam(name,"output variable must be an ordinary writable scalar without formatting attributes"); return 2;
     }
+    if (!options.width) {
+        struct winsize size;
+        options.width=80;
+        if (!ioctl(1,TIOCGWINSZ,&size) && size.ws_col && size.ws_col<=4096) options.width=size.ws_col;
+    }
     if (color<0) {
-        char *no_color=getenv("NO_COLOR"), *term=getenv("TERM");
-        color=!target && isatty(1) && !(no_color && *no_color) && !(term && !strcmp(term,"dumb"));
+        color=0;
+        if (!target && !spans) {
+            char *no_color=getenv("NO_COLOR"), *term=getenv("TERM");
+            color=isatty(1) && !(no_color && *no_color) && !(term && !strcmp(term,"dumb"));
+        }
     }
     options.color=color;
     if (literal) {

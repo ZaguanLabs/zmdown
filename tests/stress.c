@@ -64,6 +64,22 @@ int main(void) {
     }
     const char *table="| A | B |\n|---|---|\n| **界👩‍💻🇳🇴** | `é\ttext` |\n";
     for (unsigned width=1;width<100;++width) check(table,strlen(table),width,1);
+    /* An odd-sized, oversized arena string followed by aligned tree nodes.
+     * Also cross the glyph, copied input, and node limits on failure paths. */
+    char *large=malloc(ZMDOWN_INPUT_LIMIT+1);
+    assert(large);
+    memset(large,'a',65537); memcpy(large+65537,"\n\n**tail**",10);
+    check(large,65547,80,1);
+    memset(large,'x',2u*1024u*1024u+1);
+    check_policy(large,2u*1024u*1024u,4096,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
+    check_policy(large,2u*1024u*1024u+1,4096,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
+    for (size_t i=0;i<40000;++i) memcpy(large+i*4,"*x* ",4);
+    check_policy(large,160000,80,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
+    memset(large,' ',ZMDOWN_INPUT_LIMIT+1);
+    check_policy(large,ZMDOWN_INPUT_LIMIT,80,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
+    check_policy(large,ZMDOWN_INPUT_LIMIT+1,80,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
+    free(large);
     puts("4,000 deterministic inputs and 99 Unicode table widths passed across four policy combinations in scalar and structured modes");
+    puts("Oversized arena allocations and glyph/node/input limit boundaries passed");
     return 0;
 }

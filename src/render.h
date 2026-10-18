@@ -20,6 +20,7 @@ struct zmd_options {
     int links;      /* include link destinations */
     enum zmd_width_policy width_policy;
     enum zmd_cluster_styles cluster_styles;
+    int hard_soft_breaks; /* 0: spaces (default), 1: preserve soft line breaks */
 };
 
 /* On failure, output is NULL. On success the caller owns malloc'd output.

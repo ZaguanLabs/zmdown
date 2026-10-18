@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Options(C.Structure):
     _fields_ = [('width', C.c_uint)] + [(n, C.c_int) for n in
-        ('color', 'gfm', 'links', 'width_policy', 'cluster_styles')]
+        ('color', 'gfm', 'links', 'width_policy', 'cluster_styles', 'hard_soft_breaks')]
 
 
 class Document(C.Structure):

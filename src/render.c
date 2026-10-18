@@ -898,6 +898,8 @@ static void collect_document(struct context *c) {
     pair(c,policy,strlen(policy),"width_policy");
     pair(c,policy_name,strlen(policy_name),"width_policy_name");
     pair(c,styles,strlen(styles),"cluster_styles");
+    const char *breaks=c->options.hard_soft_breaks ? "newline" : "space";
+    pair(c,breaks,strlen(breaks),"soft_breaks");
     number_pair(c,c->options.width,"width");
     number_pair(c,c->line_count,"line_count");
     number_pair(c,c->block_count,"block_count");
@@ -959,10 +961,14 @@ static int render(const char *input, size_t length, const struct zmd_options *op
     if (options->cluster_styles!=ZMD_STYLES_PRESERVE && options->cluster_styles!=ZMD_STYLES_FIRST_BASE) {
         *error="unsupported cluster styles"; return 1;
     }
+    if (options->hard_soft_breaks!=0 && options->hard_soft_breaks!=1) {
+        *error="unsupported soft break mode"; return 1;
+    }
     c.options=*options; c.document=document;
     c.collect=document || options->cluster_styles==ZMD_STYLES_FIRST_BASE;
     if (c.collect) c.options.color=0;
     parser.flags=options->gfm ? MD_DIALECT_GITHUB : MD_DIALECT_COMMONMARK;
+    if (options->hard_soft_breaks) parser.flags|=MD_FLAG_HARD_SOFT_BREAKS;
     parser.enter_block=enter_block; parser.leave_block=leave_block;
     parser.enter_span=enter_span; parser.leave_span=leave_span; parser.text=text_callback;
     status=md_parse(input,(MD_SIZE)length,&parser,&c);

@@ -90,6 +90,7 @@ per call. `--` ends option processing for filenames beginning with a dash.
 | `-w N`, `--width N` | Width in terminal cells, 1–4096. Defaults to stdout's terminal width, or 80. |
 | `--width-policy NAME` | `unicode` (default) or `wcwidth-sum` compatibility accounting; both keep graphemes intact. |
 | `--cluster-styles MODE` | `preserve` (default) or `first-base` to use one semantic style per grapheme. |
+| `--soft-breaks MODE` | `space` (default) or `newline` to preserve paragraph line breaks, useful for chat input. Code, tables and block parsing are unchanged. |
 | `-c MODE`, `--color MODE` | `auto`, `always`, or `never`. |
 | `--plain` | Disable ANSI styling, keeping the formatted document. |
 | `--dialect NAME` | `gfm` (default) or `commonmark`. |
@@ -176,13 +177,13 @@ These bound native allocations and fail with a diagnostic.
 
 ## Verification and internals
 
-`make test` runs 35 actual builtin tests, including PTY behavior and native
+`make test` runs 36 actual builtin tests, including PTY behavior and native
 structured parameters, three build-diagnostic tests, and the 652-example CommonMark 0.31.2 corpus. Parser conformance compares normalized HTML
 through MD4C's test-only HTML renderer; code whitespace stays significant.
 The terminal renderer separately runs those inputs at four widths with and
 without color, checking cell budgets, UTF-8, and terminal-control handling.
-Another 10,432 layouts verify that ordered spans reconstruct plain rows exactly
-across all four width/style combinations.
+Another 20,864 layouts verify that ordered spans reconstruct plain rows exactly
+across all four width/style combinations and both soft-break modes.
 All 766 Unicode 17 grapheme-boundary corpus cases pass; tests also check emoji
 widths, negative scalar widths, cross-style and combining-only clusters, code
 metadata, tab stops, large cluster widths, and atomic failures.

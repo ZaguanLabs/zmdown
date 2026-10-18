@@ -11,7 +11,7 @@ libc = ctypes.CDLL(None)
 libc.free.argtypes = [ctypes.c_void_p]
 class Options(ctypes.Structure):
     _fields_ = [('width', ctypes.c_uint), ('color', ctypes.c_int),
-                ('gfm', ctypes.c_int), ('links', ctypes.c_int), ('width_policy', ctypes.c_int), ('cluster_styles', ctypes.c_int)]
+                ('gfm', ctypes.c_int), ('links', ctypes.c_int), ('width_policy', ctypes.c_int), ('cluster_styles', ctypes.c_int), ('hard_soft_breaks', ctypes.c_int)]
 class Document(ctypes.Structure):
     _fields_ = [('pairs', ctypes.POINTER(ctypes.c_char_p)), ('count', ctypes.c_size_t)]
 lib.zmd_render_document.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Options),
@@ -23,9 +23,9 @@ count = 0
 for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_text()):
     text = example['markdown'].encode()
     layouts = {}
-    for width, policy, styles in product((1, 7, 20, 80), range(2), range(2)):
+    for width, policy, styles, breaks in product((1, 7, 20, 80), range(2), range(2), range(2)):
         plain, size, error = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_char_p()
-        options = Options(width, 0, 0, 1, policy, styles)
+        options = Options(width, 0, 0, 1, policy, styles, breaks)
         rc = lib.zmd_render(text, len(text), ctypes.byref(options), ctypes.byref(plain), ctypes.byref(size), ctypes.byref(error))
         doc = ctypes.POINTER(Document)()
         options.color = 1  # Structured output must remain free of ANSI regardless.
@@ -40,6 +40,7 @@ for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_
             assert len(d) == result.count
             assert d['width_policy_name'] == ('wcwidth-sum' if policy else 'unicode')
             assert d['cluster_styles'] == ('first-base' if styles else 'preserve')
+            assert d['soft_breaks'] == ('newline' if breaks else 'space')
             rows = []
             for i in range(1, int(d['line_count'])+1):
                 key = f'line,{i}'
@@ -55,20 +56,20 @@ for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_
             rendered = ''.join(rows).encode()
             assert rendered == ctypes.string_at(plain, size.value), (example['example'], width)
             if styles:
-                assert rendered == layouts[width, policy], (example['example'], width, policy)
+                assert rendered == layouts[width, policy, breaks], (example['example'], width, policy, breaks)
             else:
-                layouts[width, policy] = rendered
+                layouts[width, policy, breaks] = rendered
             count += 1
         finally:
             libc.free(plain)
             lib.zmd_document_free(doc)
 # Reject invalid C policy values before returning either kind of result.
-for policy, styles in ((2, 0), (0, 2), (-1, 0), (0, -1)):
-    options = Options(80, 0, 0, 1, policy, styles)
+for policy, styles, breaks in ((2, 0, 0), (0, 2, 0), (-1, 0, 0), (0, -1, 0), (0, 0, 2), (0, 0, -1)):
+    options = Options(80, 0, 0, 1, policy, styles, breaks)
     doc, error = ctypes.POINTER(Document)(), ctypes.c_char_p()
     plain, size = ctypes.c_void_p(), ctypes.c_size_t()
     assert lib.zmd_render_document(b'x', 1, ctypes.byref(options), ctypes.byref(doc), ctypes.byref(error))
     assert not doc and error.value
     assert lib.zmd_render(b'x', 1, ctypes.byref(options), ctypes.byref(plain), ctypes.byref(size), ctypes.byref(error))
     assert not plain and error.value
-print(f'CommonMark structured output: {count} layouts reconstruct plain output across all four policy combinations')
+print(f'CommonMark structured output: {count} layouts reconstruct plain output across all width, style and soft break modes')

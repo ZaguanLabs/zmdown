@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
     fclose(f);
     int mode = atoi(argv[2]), iterations = atoi(argv[6]), samples = atoi(argv[7]);
     struct zmd_options options = {(unsigned)atoi(argv[3]), mode == 1, 1, 1,
-        (enum zmd_width_policy)atoi(argv[4]), (enum zmd_cluster_styles)atoi(argv[5])};
+        (enum zmd_width_policy)atoi(argv[4]), (enum zmd_cluster_styles)atoi(argv[5]), 0};
     if (iterations < 1 || samples < 1) return 2;
     for (int sample = -1; sample < samples; ++sample) {
         double start = now();

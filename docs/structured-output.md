@@ -47,7 +47,7 @@ features=$(zmdown --features 2>/dev/null) || return 1
 multiple choices are supported:
 
 ```text
-spans=1 code-blocks=1 graphemes=17.0.0 width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2 width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base
+spans=1 code-blocks=1 graphemes=17.0.0 width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2 width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline
 ```
 
 `width-policy` identifies the unchanged default; `width-policies` and
@@ -69,6 +69,7 @@ iteration order has no meaning; use the counts and numbered keys.
 | `width_policy` | Versioned measurement identifier: `unicode-17.0.0-egc-max-wcwidth-emoji2` or `unicode-17.0.0-egc-wcwidth-sum` |
 | `width_policy_name` | Selected option value: `unicode` or `wcwidth-sum` |
 | `cluster_styles` | Selected option value: `preserve` or `first-base` |
+| `soft_breaks` | Selected soft-break mode: `space` (default) or `newline`; older builds omit this key |
 | `line_count` | Number of rendered rows, including blank separator rows |
 | `block_count` | Number of parsed blocks, including structural containers |
 | `style,NAME` | Bit value for a semantic style, listed below |

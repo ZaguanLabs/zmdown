@@ -318,6 +318,25 @@ class ModuleTests(unittest.TestCase):
     def test_breaks(self):
         self.assertEqual(self.good("one\ntwo\n\nthree  \nfour"), "one two\n\nthree\nfour\n")
 
+    def test_preserve_soft_breaks(self):
+        text = "**one\ntwo**\n\n```text\nleft  \nright\n```"
+        for dialect in ("commonmark", "gfm"):
+            for width in (12, 80):
+                options = ("--soft-breaks", "newline", "--dialect", dialect, "--width", str(width))
+                self.assertTrue(self.good(text, *options).startswith("one\ntwo\n"))
+                d = self.document(text, *options)
+                self.assertEqual(d["soft_breaks"], "newline")
+                self.assertEqual(d["line,1,text"], "one")
+                self.assertEqual(d["line,2,text"], "two")
+                for row in (1, 2):
+                    self.assertTrue(int(d[f"line,{row},span,1,style"]) & int(d["style,strong"]))
+                code = [d[f"block,{b},text"] for b in range(1, int(d["block_count"])+1)
+                        if d[f"block,{b},kind"] == "code"]
+                self.assertEqual(code, ["left  \nright\n"])
+        table = "| A | B |\n| --- | --- |\n| x | y |"
+        self.assertEqual(self.good(table), self.good(table, "--soft-breaks", "newline"))
+        self.assertEqual(self.good("one\ntwo", "--soft-breaks", "space"), "one two\n")
+
     def test_table_layout_alignment_and_styles(self):
         text = "| Name | Value |\n| :--- | ---: |\n| **one** | 22 |\n| two | 300 |"
         self.assertEqual(self.good(text),
@@ -418,7 +437,8 @@ class ModuleTests(unittest.TestCase):
         for args in [("--width", "0"), ("--width", "4097"), ("--width", "1+2"),
                      ("--width", "999999999999999999"), ("--color", "bad"),
                      ("--dialect", "bad"), ("--text", "a", "file"), ("--width",),
-                     ("--unknown",), ("--text", "a", "--text", "b")]:
+                     ("--unknown",), ("--text", "a", "--text", "b"),
+                     ("--soft-breaks", "bad"), ("--soft-breaks",)]:
             p = shell('zmdown "$@"', *args)
             self.assertEqual(p.returncode, 2, (args, p.stderr))
             self.assertEqual(p.stdout, b"")

@@ -12,7 +12,7 @@ static unsigned random_u32(void) {
 }
 static void check_policy(const char *input, size_t size, unsigned width, int color,
                          enum zmd_width_policy policy, enum zmd_cluster_styles styles) {
-    struct zmd_options options={width,color,1,1,policy,styles};
+    struct zmd_options options={width,color,1,1,policy,styles,0};
     char *output=NULL; size_t length=0; const char *error=NULL;
     int rc=zmd_render(input,size,&options,&output,&length,&error);
     struct zmd_document *document=NULL;

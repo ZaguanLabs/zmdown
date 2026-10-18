@@ -148,7 +148,7 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
             return printf("zmdown %s (MD4C 0.5.3+00788b1)\n",ZMDOWN_VERSION)<0 || fflush(stdout)==EOF;
         }
         if (!end_options && !strcmp(arg,"--features")) {
-            return printf("spans=%s code-blocks=1 graphemes=17.0.0 width-policy=%s width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline\n",
+            return printf("spans=%s code-blocks=1 span-roles=1 graphemes=17.0.0 width-policy=%s width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline\n",
                           ZMDOWN_SCHEMA_VERSION,ZMDOWN_WIDTH_POLICY)<0 || fflush(stdout)==EOF;
         }
         if (!end_options && !strcmp(arg,"--plain")) { color=0; continue; }

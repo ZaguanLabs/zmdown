@@ -47,7 +47,7 @@ features=$(zmdown --features 2>/dev/null) || return 1
 multiple choices are supported:
 
 ```text
-spans=1 code-blocks=1 graphemes=17.0.0 width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2 width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline
+spans=1 code-blocks=1 span-roles=1 graphemes=17.0.0 width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2 width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline
 ```
 
 `width-policy` identifies the unchanged default; `width-policies` and
@@ -56,6 +56,10 @@ Builds predating these choices omit the new tokens; the earliest builds reject
 `--features`. Consumers should check `document[schema]` and the selected policy
 metadata too, ignore unknown keys, and require supported choices before
 interpreting entries. No JSON decoding or additional module is involved.
+
+`span-roles=1` advertises the additive span `role` field. Older schema 1 builds
+omit it. Roles can divide spans that previously shared a style; consumers must
+use `span_count` rather than assuming a fixed span count for a particular style.
 
 ## Association keys
 
@@ -80,6 +84,7 @@ iteration order has no meaning; use the counts and numbered keys.
 | `line,N,span_count` | Ordered span count; zero for empty rows |
 | `line,N,span,M,text` | Sanitized UTF-8 text in this span |
 | `line,N,span,M,style` | Bitwise combination of semantic style flags |
+| `line,N,span,M,role` | `content` or `decoration`, independent of style |
 | `line,N,span,M,cells` | Cell contribution of this span |
 | `block,B,kind` | Block kind, listed below |
 | `block,B,parent` | Parent block number; the document root has parent 0 |
@@ -92,7 +97,12 @@ Concatenating a row's span texts reconstructs `line,N,text` exactly. Appending
 one newline to every row reconstructs `--plain` output with the same options.
 Empty input has zero rows. Span cell contributions sum to the row cell count.
 Generated prefixes, table borders, and padding are included in the spans.
-Adjacent text with identical styles is coalesced within each row.
+Adjacent text with identical styles and roles is coalesced within each row.
+Layout decoration includes code headers, structural prefixes (including code
+gutters), thematic rules, table borders, table padding, and stacked-table
+separators. Inline code is `content`. Generated inline descriptions, such as
+link destinations and image labels, also remain `content`; roles distinguish
+layout furniture, not original source bytes.
 
 | Style name | Bit | Meaning |
 | --- | --- | --- |
@@ -140,6 +150,31 @@ text. The result is complete parsed code, not the original source bytes.
 Language is the fence's first info-string word, with entities decoded, and is
 empty for indented code or an unlabeled fence. It is data, never a command.
 Syntax highlighting is outside this module.
+
+Every code block has a muted header: its language when supplied, otherwise
+`code`. Body rows have an ASCII `| ` gutter, including blank code lines and
+wrapped continuation rows. Indented code uses the same layout; empty fences
+still produce a header. For example, an unlabelled block containing `print ok`
+renders as:
+
+```text
+code
+| print ok
+```
+
+Header rows retain role `code-label`; body rows retain role `content`. Both
+belong to the code block. Header spans and generated prefixes/gutters have
+span role `decoration`, while code body spans have role `content` and the
+semantic `code` style (subject to the selected cluster-style policy). No
+additional color palette or syntax-highlighting dependency is introduced.
+Headers wrap to the available width. As with other structural prefixes, the
+gutter and container indentation are omitted when they leave no content cell.
+
+Consumers can theme decoration separately using `document[$key,role]` alongside
+`document[$key,style]`. To copy or highlight an entire code block, use
+`block,B,text`: filtering visible spans removes decoration but still leaves
+layout-expanded tabs and wrapped lines, without source-line mapping.
+Code metadata excludes the fallback header and all gutters.
 
 ## Graphemes and cell measurement
 
@@ -222,7 +257,9 @@ boundaries, layout, and code metadata remain unchanged. The decision is made
 on the full rendered row, including generated indentation and table padding.
 Both ANSI and structured output honor the mode; ANSI emits no style change
 inside a normalized grapheme. Adjacent graphemes with the same style may share
-a span. UTF-8 scalar bytes are never split across spans.
+a span when their roles also match. Roles survive normalization independently;
+a grapheme spanning a decoration/content boundary can still occupy multiple
+spans with the same style. UTF-8 scalar bytes are never split across spans.
 
 The drawing backend remains responsible for respecting whole-grapheme
 boundaries during its own clipping. These options do not provide or configure

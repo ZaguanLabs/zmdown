@@ -28,7 +28,7 @@ struct arena { struct arena_chunk *head; };
 /* The public result remains the first member; callers release it through
  * zmd_document_free. Its strings share a per-result allocation lifetime. */
 struct document_storage { struct zmd_document document; struct arena strings; };
-struct rendered_span { size_t start, length; unsigned cells, style; };
+struct rendered_span { size_t start, length; unsigned cells, style, decoration; };
 struct rendered_line { size_t start, length, first, count; unsigned cells, block, label; };
 struct context {
     struct zmd_options options;
@@ -44,10 +44,10 @@ struct context {
     struct rendered_line *lines;
     size_t span_count, span_capacity, line_count, line_capacity;
     unsigned block_count, active_block, style, label;
-    int line_open, collect;
+    int line_open, collect, decoration;
 };
 /* Indices fit in unsigned: every inline buffer is capped at 2,097,152 glyphs. */
-struct glyph { char bytes[4]; unsigned char length, style, kind; unsigned cp, width, end; };
+struct glyph { char bytes[4]; unsigned char length, style, kind, decoration; unsigned cp, width, end; };
 enum { NORMAL, SPACE, BREAK, TAB };
 struct glyphs { struct glyph *items; size_t count, capacity; };
 struct prefix { char first[1024], rest[1024]; int pending; };
@@ -110,11 +110,12 @@ static void collect_output(struct context *c, const char *text, size_t length) {
         n=i-start;
         if (n) {
             struct rendered_span *span=line->count ? &c->spans[c->span_count-1] : NULL;
-            if (!span || span->style!=c->style) {
+            if (!span || span->style!=c->style || span->decoration!=(unsigned)c->decoration) {
                 if (reserve(c,(void **)&c->spans,&c->span_capacity,c->span_count+1,
                             sizeof(*c->spans),200000)) return;
                 span=&c->spans[c->span_count++]; memset(span,0,sizeof(*span));
-                span->start=c->output.length+start; span->style=c->style; ++line->count;
+                span->start=c->output.length+start; span->style=c->style;
+                span->decoration=c->decoration; ++line->count;
             }
             span->length+=n; line->length+=n;
         }
@@ -131,6 +132,10 @@ static void output(struct context *c, const char *text, size_t length) {
     c->output.data[c->output.length] = 0;
 }
 static void puts_out(struct context *c, const char *s) { output(c, s, strlen(s)); }
+static void decoration_out(struct context *c, const char *s) {
+    int previous=c->decoration; c->decoration=1;
+    puts_out(c,s); c->decoration=previous;
+}
 static char *copy_text(struct context *c, const char *s, size_t length) {
     char *p;
     if (length + 1 > ZMDOWN_OUTPUT_LIMIT - c->copied_bytes) {
@@ -272,7 +277,7 @@ static void push_cp(struct context *c, struct glyphs *v, unsigned cp, unsigned s
             g.bytes[2]=(char)(0x80|((cp>>6)&63)); g.bytes[3]=(char)(0x80|(cp&63)); g.length=4;
         }
     }
-    g.style=(unsigned char)style; g.cp=cp;
+    g.style=(unsigned char)style; g.cp=cp; g.decoration=c->decoration;
     if (reserve(c,(void **)&v->items,&v->capacity,v->count+1,sizeof(g),2u*1024u*1024u)) return;
     v->items[v->count++]=g;
 }
@@ -290,7 +295,8 @@ static void add_text(struct context *c, struct glyphs *v, const char *s, size_t 
                     if (v->count==v->capacity && reserve(c,(void **)&v->items,&v->capacity,
                             v->count+1,sizeof(*v->items),2u*1024u*1024u)) return;
                     v->items[v->count++]=(struct glyph){.bytes={(char)byte}, .length=1,
-                        .style=(unsigned char)style, .kind=byte==' ' && !literal ? SPACE : NORMAL, .cp=byte};
+                        .style=(unsigned char)style, .kind=byte==' ' && !literal ? SPACE : NORMAL,
+                        .decoration=(unsigned char)c->decoration, .cp=byte};
                 }
                 ++i;
             } while (i<length && (byte=(unsigned char)s[i])>=32 && byte<127);
@@ -391,12 +397,14 @@ static void style_out(struct context *c, unsigned style) {
 static void emit_range(struct context *c, const struct glyphs *v, size_t start, size_t end) {
     char bytes[1024]; size_t length=0;
     unsigned style=0; size_t i;
+    int previous=c->decoration;
     for (i=start;i<end && !c->error;++i) {
         const struct glyph *g=&v->items[i];
-        if (style!=g->style || length+g->length>sizeof(bytes)) {
+        if (style!=g->style || c->decoration!=g->decoration || length+g->length>sizeof(bytes)) {
             if (length) output(c,bytes,length);
             length=0;
             if (style!=g->style) { style=g->style; style_out(c,style); }
+            c->decoration=g->decoration;
         }
         bytes[length]=g->bytes[0];
         if (g->length>1) memcpy(bytes+length+1,g->bytes+1,g->length-1);
@@ -404,6 +412,7 @@ static void emit_range(struct context *c, const struct glyphs *v, size_t start, 
     }
     if (length) output(c,bytes,length);
     if (style) style_out(c,0);
+    c->decoration=previous;
 }
 static void blank(struct context *c) {
     unsigned block=c->active_block; c->active_block=0;
@@ -417,7 +426,7 @@ static unsigned prefix_width(struct context *c, const struct prefix *p) {
     return width<c->options.width ? width : 0;
 }
 static void emit_prefix(struct context *c, struct prefix *p) {
-    if (prefix_width(c,p)) puts_out(c,p->pending?p->first:p->rest);
+    if (prefix_width(c,p)) decoration_out(c,p->pending?p->first:p->rest);
     p->pending=0;
 }
 static int extend_prefix(struct context *c, struct prefix *p, const char *first, const char *rest) {
@@ -479,7 +488,9 @@ static void expand_tabs(struct context *c, struct glyphs *v) {
         struct glyph g=v->items[i];
         if (g.kind==TAB) {
             unsigned n=4-column%4;
+            int previous=c->decoration; c->decoration=g.decoration;
             while (n--) { push_cp(c,&result,' ',g.style,1); ++column; }
+            c->decoration=previous;
         } else {
             if (reserve(c,(void **)&result.items,&result.capacity,result.count+1,sizeof(g),2u*1024u*1024u)) break;
             result.items[result.count++]=g;
@@ -558,18 +569,19 @@ static void render_block(struct context *c, struct node *n, struct prefix *p) {
     case MD_BLOCK_HR: {
         unsigned width=c->options.width-prefix_width(c,p), i;
         emit_prefix(c,p);
-        for (i=0;i<width;++i) puts_out(c,"-");
+        for (i=0;i<width;++i) decoration_out(c,"-");
         puts_out(c,"\n"); break;
     }
     case MD_BLOCK_CODE: {
         struct prefix q=*p;
-        if (n->extra_length) {
-            c->label=1;
+        c->label=1; c->decoration=1;
+        if (n->extra_length)
             add_attribute(c,&text,n->extra,n->extra_length,DIM);
-            emit_wrapped(c,&text,&q,0); free(text.items); memset(&text,0,sizeof(text));
-            c->label=0;
-        }
-        if (!extend_prefix(c,&q,"  ","  ")) {
+        else add_string(c,&text,"code",DIM);
+        c->decoration=0;
+        emit_wrapped(c,&text,&q,0); free(text.items); memset(&text,0,sizeof(text));
+        c->label=0;
+        if (!extend_prefix(c,&q,"| ","| ")) {
             inline_nodes(c,n->child,&text,CODE,1); emit_wrapped(c,&text,&q,1);
         }
         p->pending=0; break;
@@ -601,18 +613,20 @@ static void render_children(struct context *c, struct node *n, struct prefix *p,
 struct cell { struct glyphs text; struct rows rows; int align; };
 static void repeat_out(struct context *c, char byte, unsigned n) {
     char bytes[128]; memset(bytes,byte,sizeof(bytes));
+    int previous=c->decoration; c->decoration=1;
     while (n && !c->error) {
         size_t length=n<sizeof(bytes) ? n : sizeof(bytes);
         output(c,bytes,length); n-=(unsigned)length;
     }
+    c->decoration=previous;
 }
 static void spaces(struct context *c, unsigned n) { repeat_out(c,' ',n); }
 static void table_border(struct context *c, struct prefix *p, unsigned *widths, unsigned columns) {
     unsigned col;
-    emit_prefix(c,p); puts_out(c,"+");
+    emit_prefix(c,p); decoration_out(c,"+");
     for (col=0;col<columns;++col) {
         repeat_out(c,'-',widths[col]+2);
-        puts_out(c,"+");
+        decoration_out(c,"+");
     }
     puts_out(c,"\n");
 }
@@ -661,7 +675,7 @@ static void render_table(struct context *c, struct node *n, struct prefix *p) {
                     if (reserve(c,(void **)&line.items,&line.capacity,line.count+1,sizeof(g),2u*1024u*1024u)) break;
                     line.items[line.count++]=g;
                 }
-                add_string(c,&line,": ",0);
+                c->decoration=1; add_string(c,&line,": ",0); c->decoration=0;
                 for (i=0;i<body->count;++i) {
                     struct glyph g=body->items[i];
                     if (reserve(c,(void **)&line.items,&line.capacity,line.count+1,sizeof(g),2u*1024u*1024u)) break;
@@ -712,7 +726,7 @@ static void render_table(struct context *c, struct node *n, struct prefix *p) {
         for (col=0;col<columns;++col)
             if (cells[(size_t)r*columns+col].rows.count>height) height=cells[(size_t)r*columns+col].rows.count;
         for (y=0;y<height;++y) {
-            emit_prefix(c,p); puts_out(c,"|");
+            emit_prefix(c,p); decoration_out(c,"|");
             for (col=0;col<columns;++col) {
                 struct cell *cell=&cells[(size_t)r*columns+col];
                 struct row row={0,0,0}; unsigned padding,left=0;
@@ -721,7 +735,7 @@ static void render_table(struct context *c, struct node *n, struct prefix *p) {
                 if (cell->align==MD_ALIGN_RIGHT) left=padding;
                 else if (cell->align==MD_ALIGN_CENTER) left=padding/2;
                 spaces(c,1+left); emit_range(c,&cell->text,row.start,row.end);
-                spaces(c,1+padding-left); puts_out(c,"|");
+                spaces(c,1+padding-left); decoration_out(c,"|");
             }
             puts_out(c,"\n");
         }
@@ -838,6 +852,7 @@ static void normalized_output(struct context *c, int color) {
             result.active_block=line->block; result.label=line->label;
             for (j=0;j<line->count;++j) {
                 struct rendered_span *span=&c->spans[line->first+j];
+                result.decoration=span->decoration;
                 if (style!=span->style) { style=span->style; style_out(&result,style); }
                 output(&result,c->output.data+span->start,span->length);
             }
@@ -847,8 +862,10 @@ static void normalized_output(struct context *c, int color) {
         }
         for (j=0;j<line->count && !c->error;++j) {
             struct rendered_span *span=&c->spans[line->first+j];
+            c->decoration=span->decoration;
             add_text(c,&text,c->output.data+span->start,span->length,span->style,1);
         }
+        c->decoration=0;
         cluster_glyphs(c,&text); normalize_cluster_styles(&text);
         result.active_block=line->block; result.label=line->label;
         emit_range(&result,&text,0,text.count); puts_out(&result,"\n");
@@ -924,6 +941,8 @@ static void collect_document(struct context *c) {
             field_pair(c,c->output.data+span->start,span->length,key,"text");
             number_field(c,span->cells,key,"cells");
             number_field(c,span->style,key,"style");
+            const char *span_role=span->decoration ? "decoration" : "content";
+            field_pair(c,span_role,strlen(span_role),key,"role");
         }
     }
     for (n=c->allocated;n && !c->error;n=n->allocated_next) if (n->category==BLOCK) {

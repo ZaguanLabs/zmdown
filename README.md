@@ -144,7 +144,8 @@ parameters are rejected. The builtin never evaluates Markdown as shell code.
 - Styled word wrapping, hanging list indents, and width-aware tables. Tables
   switch to stacked header/value output when a readable grid cannot fit.
 - Code whitespace is preserved, with tabs expanded to four-cell stops and long
-  lines wrapped. Raw HTML is displayed as literal text.
+  lines wrapped. All code blocks have a language header (or `code` when
+  unlabelled) and an ASCII `| ` gutter. Raw HTML is displayed as literal text.
 - Terminal controls and invalid UTF-8 are made visible or replaced. ANSI output
   contains only renderer-generated SGR styles. No remote resources are fetched.
 
@@ -157,6 +158,10 @@ are ordinary builtin calls with per-call state.
 Code blocks have distinct styling but no built-in syntax highlighting.
 Structured output exposes their language, identity within a result, and full
 sanitized parsed contents before wrapping for an application's highlighter.
+Span roles distinguish content from layout decoration, including code headers
+and gutters; `--features` advertises `span-roles=1`. Copy complete code from
+`block,B,text`, which excludes decoration and visual wrapping. Applications
+choose their own colors and attributes from semantic styles and roles.
 Links show their destinations as text, without OSC 8 hyperlinks. Images use alt
 text and their destination; image protocols, rendered mathematics, Mermaid,
 footnotes, and additional Markdown extensions are not implemented.
@@ -177,7 +182,7 @@ These bound native allocations and fail with a diagnostic.
 
 ## Verification and internals
 
-`make test` runs 36 actual builtin tests, including PTY behavior and native
+`make test` runs 38 actual builtin tests, including PTY behavior and native
 structured parameters, three build-diagnostic tests, and the 652-example CommonMark 0.31.2 corpus. Parser conformance compares normalized HTML
 through MD4C's test-only HTML renderer; code whitespace stays significant.
 The terminal renderer separately runs those inputs at four widths with and
@@ -187,6 +192,11 @@ across all four width/style combinations and both soft-break modes.
 All 766 Unicode 17 grapheme-boundary corpus cases pass; tests also check emoji
 widths, negative scalar widths, cross-style and combining-only clusters, code
 metadata, tab stops, large cluster widths, and atomic failures.
+Code layout tests cover unlabelled/language-labelled, backtick/tilde, longer,
+empty, and unclosed fences, indented and nested code, narrow widths, and roles
+across all four width/style choices. The structured corpus also checks that
+role provenance survives style normalization. No syntax-highlighter or
+application integration is tested.
 The Unicode data hashes and generated table reproducibility are verified.
 The base-character and both emoji properties are also checked against the
 original vendor ranges at all 1,114,112 Unicode code points.

@@ -41,7 +41,7 @@ for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_
             assert d['width_policy_name'] == ('wcwidth-sum' if policy else 'unicode')
             assert d['cluster_styles'] == ('first-base' if styles else 'preserve')
             assert d['soft_breaks'] == ('newline' if breaks else 'space')
-            rows = []
+            rows, roles = [], []
             for i in range(1, int(d['line_count'])+1):
                 key = f'line,{i}'
                 spans = [f'{key},span,{j}' for j in range(1, int(d[key+',span_count'])+1)]
@@ -51,14 +51,20 @@ for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_
                 assert int(d[key+',cells']) <= width
                 assert int(d[key+',block']) <= int(d['block_count'])
                 assert all(int(d[s+',style']) & ~127 == 0 for s in spans)
+                assert all(d[s+',role'] in ('content', 'decoration') for s in spans)
+                if d[key+',role'] == 'code-label':
+                    assert all(d[s+',role'] == 'decoration' for s in spans)
+                roles.append([d[s+',role'] for s in spans for _ in d[s+',text']])
                 assert not any(ord(c)<32 for c in row)
                 rows.append(row+'\n')
             rendered = ''.join(rows).encode()
             assert rendered == ctypes.string_at(plain, size.value), (example['example'], width)
             if styles:
                 assert rendered == layouts[width, policy, breaks], (example['example'], width, policy, breaks)
+                assert roles == layouts[width, policy, breaks, 'roles'], (example['example'], width, policy, breaks)
             else:
                 layouts[width, policy, breaks] = rendered
+                layouts[width, policy, breaks, 'roles'] = roles
             count += 1
         finally:
             libc.free(plain)

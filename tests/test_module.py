@@ -114,6 +114,7 @@ class ModuleTests(unittest.TestCase):
         p = shell('zmdown --features')
         self.assertIn(b'width-policies=unicode,wcwidth-sum', p.stdout.split())
         self.assertIn(b'cluster-styles=preserve,first-base', p.stdout.split())
+        self.assertIn(b'span-roles=1', p.stdout.split())
         for option in ('--width-policy', '--cluster-styles'):
             p = render('hi', option)
             self.assertEqual(p.returncode, 2)
@@ -141,8 +142,10 @@ class ModuleTests(unittest.TestCase):
         # Include generated indentation in the first-base decision.
         d = self.assert_document('- **\u0301**x', 20, 'wcwidth-sum', 'first-base')
         self.assertEqual(d['line,1,text'], '- \u0301x')
-        self.assertEqual(d['line,1,span_count'], '1')
+        self.assertEqual(d['line,1,span_count'], '2')
         self.assertEqual(d['line,1,span,1,style'], '0')
+        self.assertEqual(d['line,1,span,1,role'], 'decoration')
+        self.assertEqual(d['line,1,span,2,role'], 'content')
 
     def test_width_policy_layout_consistency(self):
         samples = ["- 👩‍💻 more\n  - **👍🏽**", "> 👩‍💻 x", "---", "",
@@ -163,10 +166,10 @@ class ModuleTests(unittest.TestCase):
                                         self.assertEqual(int(d[key[:-4]+'cells']), expected)
         default = self.assert_document('```\n👩‍💻\tX\n```', 20)
         summed = self.assert_document('```\n👩‍💻\tX\n```', 20, 'wcwidth-sum')
-        self.assertEqual(default['line,1,text'], '  👩‍💻  X')
-        self.assertEqual(summed['line,1,text'], '  👩‍💻    X')
-        self.assertEqual(default['line,1,cells'], '7')
-        self.assertEqual(summed['line,1,cells'], '11')
+        self.assertEqual(default['line,2,text'], '| 👩‍💻  X')
+        self.assertEqual(summed['line,2,text'], '| 👩‍💻    X')
+        self.assertEqual(default['line,2,cells'], '7')
+        self.assertEqual(summed['line,2,cells'], '11')
 
     def test_structured_semantics_and_reconstruction(self):
         samples = ["# Version **1**\n\nA ***nested*** ~~deletion~~ and [link](https://example.org).",
@@ -298,10 +301,58 @@ class ModuleTests(unittest.TestCase):
 
     def test_code_preserves_whitespace(self):
         self.assertEqual(self.good('```zsh\nprint "**literal**"\n  indented\n```'),
-                         'zsh\n  print "**literal**"\n    indented\n')
-        self.assertEqual(self.good("    a\n    b"), "  a\n  b\n")
+                         'zsh\n| print "**literal**"\n|   indented\n')
+        self.assertEqual(self.good("    a\n    b"), "code\n| a\n| b\n")
         self.assertEqual(self.good("`` `literal` ``"), "`literal`\n")
-        self.assertEqual(self.good("```\na\tb\n```"), "  a   b\n")
+        self.assertEqual(self.good("```\na\tb\n```"), "code\n| a   b\n")
+
+    def test_code_block_layout_and_roles(self):
+        cases = [
+            ("```\nabc  \n\n```", "", "1", "abc  \n\n", ["code", "| abc  ", "| "]),
+            ("~~~py&amp;\nabc\n~~~", "py&", "1", "abc\n", ["py&", "| abc"]),
+            ("````zsh\n```\n````", "zsh", "1", "```\n", ["zsh", "| ```"]),
+            ("```\nabc", "", "1", "abc\n", ["code", "| abc"]),
+            ("```\n```", "", "1", "", ["code"]),
+            ("    abc", "", "0", "abc\n", ["code", "| abc"]),
+            ("> - ```\n>   abc\n>   ```", "", "1", "abc\n", ["> - code", ">   | abc"]),
+        ]
+        for markdown, language, fenced, code, expected in cases:
+            for policy in ('unicode', 'wcwidth-sum'):
+                for mode in ('preserve', 'first-base'):
+                    with self.subTest(markdown=markdown, policy=policy, mode=mode):
+                        d = self.assert_document(markdown, 20, policy, mode)
+                        self.assertEqual([d[f'line,{i},text'] for i in range(1, int(d['line_count'])+1)], expected)
+                        block = next(i for i in range(1, int(d['block_count'])+1) if d[f'block,{i},kind'] == 'code')
+                        self.assertEqual(d[f'block,{block},language'], language)
+                        self.assertEqual(d[f'block,{block},fenced'], fenced)
+                        self.assertEqual(d[f'block,{block},text'], code)
+                        for i in range(1, int(d['line_count'])+1):
+                            key = f'line,{i}'
+                            self.assertEqual(d[key+',block'], str(block))
+                            spans = [f'{key},span,{j}' for j in range(1, int(d[key+',span_count'])+1)]
+                            content = ''.join(d[s+',text'] for s in spans if d[s+',role'] == 'content')
+                            if d[key+',role'] == 'code-label':
+                                self.assertEqual(content, '')
+                            else:
+                                self.assertEqual(content, expected[i-1].split('| ', 1)[1])
+
+    def test_code_wrapping_and_narrow_widths(self):
+        for width, expected in [(1, 'c\no\nd\ne\na\nb\nc\n'),
+                                (2, 'co\nde\nab\nc\n'),
+                                (3, 'cod\ne\n| a\n| b\n| c\n'),
+                                (4, 'code\n| ab\n| c\n')]:
+            with self.subTest(width=width):
+                d = self.assert_document('```\nabc\n```', width)
+                self.assertEqual(self.good('```\nabc\n```', '--width', str(width)), expected)
+                self.assertEqual(d['block,2,text'], 'abc\n')
+        # A leading combining mark may share a grapheme with the gutter's
+        # space; style normalization must never turn content into decoration.
+        for mode in ('preserve', 'first-base'):
+            d = self.assert_document('```\n\u0301👩‍💻\tX\n```', 10, 'unicode', mode)
+            spans = [f'line,2,span,{j}' for j in range(1, int(d['line,2,span_count'])+1)]
+            content = ''.join(d[s+',text'] for s in spans if d[s+',role'] == 'content')
+            self.assertEqual(content, '\u0301👩‍💻  X')
+        self.assertEqual(self.good('A `x` and `` `y` ``.'), 'A x and `y`.\n')
 
     def test_links_images_and_forward_references(self):
         self.assertEqual(self.good("A [reference][id].\n\n[id]: https://example.org"),

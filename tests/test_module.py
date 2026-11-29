@@ -340,7 +340,7 @@ class ModuleTests(unittest.TestCase):
                   '(( $+builtins[zmdown] == 0 )) || exit 9; '
                   'zmodload -F zmdown b:zmdown || exit; zmdown --text "**again**"')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.split()[:2], [b"zmdown", b"0.1.0"])
+        self.assertEqual(p.stdout.split()[:2], [b"zmdown", b"0.1.1"])
         self.assertTrue(p.stdout.endswith(b"again\n"))
 
     def test_headings_paragraphs_and_inline(self):

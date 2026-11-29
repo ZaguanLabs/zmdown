@@ -21,7 +21,7 @@ zmdown --spans document --width 60 --text "$message"
 print -r -- "$document[line,1,text]"
 ```
 
-**Version 0.1.0.** The C module includes its
+**Version 0.1.1.** The C module includes its
 pinned MD4C parser and its own terminal renderer. Rendering needs no external
 commands, shared Markdown library, curses session, or application framework.
 The project is independent of other Zsh modules.

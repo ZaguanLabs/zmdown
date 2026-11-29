@@ -23,6 +23,7 @@ static const char help_text[] =
     "      --plain           Same as --color never\n"
     "  -v, --variable NAME   Assign output to an ordinary scalar; do not print\n"
     "      --spans NAME      Assign schema 1 lines/spans to a declared association\n"
+    "      --source-ranges   Include original byte ranges in --spans output\n"
     "      --features        Show machine-readable feature tokens\n"
     "      --text MARKDOWN   Render a string instead of a file or stdin\n"
     "      --dialect NAME    gfm (default) or commonmark\n"
@@ -137,7 +138,7 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
     size_t input_length=0, rendered_length=0;
     const char *error=NULL;
     struct zmd_document *document=NULL;
-    int color=-1, end_options=0, rc=0, fd=0, meta_length=0;
+    int source_ranges=0, color=-1, end_options=0, rc=0, fd=0, meta_length=0;
     for (;*args;++args) {
         char *arg=*args, *value=NULL;
         if (!end_options && !strcmp(arg,"--")) { end_options=1; continue; }
@@ -148,9 +149,10 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
             return printf("zmdown %s (MD4C 0.5.3+00788b1)\n",ZMDOWN_VERSION)<0 || fflush(stdout)==EOF;
         }
         if (!end_options && !strcmp(arg,"--features")) {
-            return printf("spans=%s code-blocks=1 span-roles=1 graphemes=17.0.0 width-policy=%s width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline\n",
+            return printf("spans=%s code-blocks=1 source-ranges=1 span-roles=1 graphemes=17.0.0 width-policy=%s width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline\n",
                           ZMDOWN_SCHEMA_VERSION,ZMDOWN_WIDTH_POLICY)<0 || fflush(stdout)==EOF;
         }
+        if (!end_options && !strcmp(arg,"--source-ranges")) { source_ranges=1; continue; }
         if (!end_options && !strcmp(arg,"--plain")) { color=0; continue; }
         if (!end_options && arg[0]=='-' && arg[1] && strcmp(arg,"-")) {
             if (strcmp(arg,"-w") && strcmp(arg,"--width") && strcmp(arg,"-c") &&
@@ -199,6 +201,7 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
             file=arg;
         }
     }
+    if (source_ranges && !spans) { zwarnnam(name,"--source-ranges requires --spans"); return 2; }
     if (literal && file) { zwarnnam(name,"choose --text or a file, not both"); return 2; }
     if (spans && (target || !association_target(spans))) {
         zwarnnam(name,"--spans requires a declared ordinary writable association and excludes --variable"); return 2;
@@ -236,7 +239,8 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
         if (fd!=0) close(fd);
         if (rc) { zwarnnam(name,rc==2?"input exceeds 4 MiB":"cannot read input"); return 1; }
     }
-    if (spans) rc=zmd_render_document(input,input_length,&options,&document,&error);
+    if (source_ranges) rc=zmd_render_document_with_source_ranges(input,input_length,&options,&document,&error);
+    else if (spans) rc=zmd_render_document(input,input_length,&options,&document,&error);
     else rc=zmd_render(input,input_length,&options,&rendered,&rendered_length,&error);
     if (literal) zsfree(input); else free(input);
     if (rc) { zwarnnam(name,"%s",error); return 1; }

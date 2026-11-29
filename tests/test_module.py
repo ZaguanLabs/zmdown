@@ -70,6 +70,72 @@ class ModuleTests(unittest.TestCase):
         self.assertFalse(any("\x1b" in value for value in d.values()))
         return d
 
+    def source_block(self, doc, block):
+        key = f'block,{block},'
+        extent = (int(doc[key+'source_start']), int(doc[key+'source_end']))
+        ranges = [(int(doc[key+f'content_range,{i},start']), int(doc[key+f'content_range,{i},end']))
+                  for i in range(1, 1 + int(doc[key+'content_range_count']))]
+        return extent, ranges
+
+    def test_source_ranges_podex(self):
+        md = 'π\n\n> **note**\r\n> ```sh\r\n> \tprintf ok  \r\n> ```\r\n'
+        for width in ('12', '80'):
+            doc = self.document(md, '--width', width, '--source-ranges')
+            self.assertEqual(doc['source_ranges'], '1')
+            self.assertEqual(doc['block,3,kind'], 'quote')
+            self.assertEqual(doc['block,5,parent'], '3')
+            self.assertEqual(doc['block,5,text'], '  printf ok  \n')
+            self.assertEqual(self.source_block(doc, 3), ((4, 48), [(6, 16), (18, 25), (27, 41), (43, 48)]))
+            self.assertEqual(self.source_block(doc, 5), ((18, 48), [(27, 41)]))
+            ordinary = self.document(md, '--width', width)
+            self.assertEqual({k: v for k, v in doc.items()
+                              if not ('source_' in k or 'content_range' in k)}, ordinary)
+
+        # Native scalar subscripts count bytes with MULTIBYTE locally disabled.
+        from_text = shell('md=$1; typeset -A d; zmdown --spans d --source-ranges --text "$md" || exit; '
+                          'unsetopt multibyte; a=$d[block,5,content_range,1,start]; '
+                          'z=$d[block,5,content_range,1,end]; print -rn -- "${md[a+1,z]}"', md)
+        self.assertEqual(from_text.returncode, 0, from_text.stderr)
+        self.assertEqual(from_text.stdout, b'\tprintf ok  \r\n')
+        self.assertIn(b'source-ranges=1', shell('zmdown --features').stdout.split())
+
+    def test_source_range_contents(self):
+        cases = [
+            (b'```sh\r\n```', 'code', b''),
+            (b'> ~~~~sh\r> x  ', 'code', b'x  '),
+            (b'- ```\n  \tfoo\r\n  ```', 'code', b'\tfoo\r\n'),
+            (b'  ```\n\tfoo\n  ```', 'code', b'\tfoo\n'),
+            (b'>   ```\n>   foo\n>   ```', 'code', b'foo\n'),
+            (b'>\t```\n>\tfoo\n>\t```', 'code', b'foo\n'),
+            (b'    abc\r\n\tdef  \r\n\r\n', 'code', b'abc\r\ndef  \r\n'),
+            (b'>\tfoo\n> > inner\n> lazy\n', 'quote', b'\tfoo\n> inner\nlazy\n'),
+            (b'> - [x] first\n>   - nested\n', 'list-item', b'[x] first\n- nested\n'),
+            (b'- one\n\n  two\n- three', 'unordered-list', b'- one\n\n  two\n- three'),
+            (b'[ref]: /url\nTitle\n====\n', 'heading', b'Title\n====\n'),
+            (b'> | a | b |\n> | - | - |\n> | **c** |\n', 'table-cell', b' **c** '),
+            (b'```\n\x1b[2J\x00\xff\n```', 'code', b'\x1b[2J\x00\xff\n'),
+        ]
+        for md, kind, expected in cases:
+            with self.subTest(md=md, kind=kind):
+                d = self.document(md, '--source-ranges')
+                block = next(i for i in range(1, 1+int(d['block_count'])) if d[f'block,{i},kind'] == kind)
+                _, ranges = self.source_block(d, block)
+                self.assertEqual(b''.join(md[a:b] for a, b in ranges), expected)
+                self.assertTrue(all('\x1b' not in v for v in d.values()))
+        self.assertEqual(self.source_block(self.document('', '--source-ranges'), 1), ((0, 0), []))
+
+    def test_source_range_failures(self):
+        p = shell('typeset output=old; zmdown --source-ranges --variable output; '
+                  'rc=$?; [[ $rc == 2 && $output == old ]]')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, b'')
+        p = shell('typeset -A d=(keep old); zmdown --spans d --source-ranges; '
+                  'rc=$?; [[ $rc == 1 && $d[keep] == old && ${#d} == 1 ]]',
+                  data=b'\n' * (1048576 + 1))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(b'source map exceeds resource limits', p.stderr)
+        self.assertEqual(p.stdout, b'')
+
     def test_wcwidth_sum_graphemes(self):
         libc = ctypes.CDLL(None)
         libc.wcwidth.argtypes = [ctypes.c_wchar]
@@ -274,7 +340,7 @@ class ModuleTests(unittest.TestCase):
                   '(( $+builtins[zmdown] == 0 )) || exit 9; '
                   'zmodload -F zmdown b:zmdown || exit; zmdown --text "**again**"')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn(b"0.1.0-dev", p.stdout)
+        self.assertEqual(p.stdout.split()[:2], [b"zmdown", b"0.1.0"])
         self.assertTrue(p.stdout.endswith(b"again\n"))
 
     def test_headings_paragraphs_and_inline(self):

@@ -70,3 +70,8 @@ run on private matching Zsh 5.8 and 5.9.2 builds on Linux. The installed host's
 5.9.2 shell is also checked against the compatible 5.9.2 module. This is not
 cross-platform ABI validation. Other operating systems and shell build
 configurations remain unverified.
+
+The source-range builtin tests also passed with psh
+`1.0.0-rc4-56b6acab2e71` on Linux, using a module compiled against that
+release's installed SDK. This check exercises the Podex fixture through
+`zmodload zmdown` and the native association API.

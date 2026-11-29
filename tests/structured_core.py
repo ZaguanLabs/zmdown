@@ -16,10 +16,30 @@ class Document(ctypes.Structure):
     _fields_ = [('pairs', ctypes.POINTER(ctypes.c_char_p)), ('count', ctypes.c_size_t)]
 lib.zmd_render_document.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Options),
                                    ctypes.POINTER(ctypes.POINTER(Document)), ctypes.POINTER(ctypes.c_char_p)]
+lib.zmd_render_document_with_source_ranges.argtypes = lib.zmd_render_document.argtypes
 lib.zmd_document_free.argtypes = [ctypes.POINTER(Document)]
 lib.zmd_render.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Options),
                           ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_char_p)]
+
+def source_map(document, text):
+    blocks = []
+    for block in range(1, 1 + int(document['block_count'])):
+        key = f'block,{block},'
+        start, end = int(document[key+'source_start']), int(document[key+'source_end'])
+        assert 0 <= start <= end <= len(text)
+        ranges = []
+        previous = start
+        for i in range(1, 1 + int(document[key+'content_range_count'])):
+            a, b = (int(document[key+f'content_range,{i},'+field]) for field in ('start', 'end'))
+            assert previous <= a < b <= end
+            ranges.append((a, b))
+            previous = b
+        blocks.append((start, end, ranges))
+    assert blocks[0] == (0, len(text), [(0, len(text))] if text else [])
+    return blocks
+
 count = 0
+mapped_examples = 0
 for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_text()):
     text = example['markdown'].encode()
     layouts = {}
@@ -29,7 +49,9 @@ for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_
         rc = lib.zmd_render(text, len(text), ctypes.byref(options), ctypes.byref(plain), ctypes.byref(size), ctypes.byref(error))
         doc = ctypes.POINTER(Document)()
         options.color = 1  # Structured output must remain free of ANSI regardless.
-        structured_rc = lib.zmd_render_document(text, len(text), ctypes.byref(options), ctypes.byref(doc), ctypes.byref(error))
+        mapped = width in (20, 80) and policy == styles == breaks == 0
+        render_document = lib.zmd_render_document_with_source_ranges if mapped else lib.zmd_render_document
+        structured_rc = render_document(text, len(text), ctypes.byref(options), ctypes.byref(doc), ctypes.byref(error))
         try:
             assert structured_rc == rc, (example['example'], width, error.value)
             if rc:
@@ -38,6 +60,13 @@ for example in json.loads((root / 'tests/fixtures/commonmark-0.31.2.json').read_
             result = doc.contents
             d = {result.pairs[i*2].decode(): result.pairs[i*2+1].decode() for i in range(result.count)}
             assert len(d) == result.count
+            if mapped:
+                blocks = source_map(d, text)
+                if width == 20:
+                    layouts['source_map'] = blocks
+                else:
+                    assert blocks == layouts['source_map'], example['example']
+                    mapped_examples += 1
             assert d['width_policy_name'] == ('wcwidth-sum' if policy else 'unicode')
             assert d['cluster_styles'] == ('first-base' if styles else 'preserve')
             assert d['soft_breaks'] == ('newline' if breaks else 'space')
@@ -79,3 +108,4 @@ for policy, styles, breaks in ((2, 0, 0), (0, 2, 0), (-1, 0, 0), (0, -1, 0), (0,
     assert lib.zmd_render(b'x', 1, ctypes.byref(options), ctypes.byref(plain), ctypes.byref(size), ctypes.byref(error))
     assert not plain and error.value
 print(f'CommonMark structured output: {count} layouts reconstruct plain output across all width, style and soft break modes')
+print(f'CommonMark source ranges: {mapped_examples} examples checked for bounds, ordering and width independence')

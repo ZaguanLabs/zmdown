@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#define ZMDOWN_VERSION "0.1.0-dev"
+#define ZMDOWN_VERSION "0.1.0"
 #define ZMDOWN_INPUT_LIMIT (4u * 1024u * 1024u)
 #define ZMDOWN_OUTPUT_LIMIT (32u * 1024u * 1024u)
 
@@ -38,6 +38,10 @@ struct zmd_document { char **pairs; size_t count; };
 int zmd_render_document(const char *input, size_t length,
                         const struct zmd_options *options,
                         struct zmd_document **result, const char **error);
+/* Same ownership and layout, plus block byte offsets into the supplied input. */
+int zmd_render_document_with_source_ranges(const char *input, size_t length,
+                                           const struct zmd_options *options,
+                                           struct zmd_document **result, const char **error);
 void zmd_document_free(struct zmd_document *document);
 
 #endif

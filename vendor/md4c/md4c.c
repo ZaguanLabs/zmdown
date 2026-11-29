@@ -175,6 +175,7 @@ struct MD_CTX_tag {
     const CHAR* text;
     SZ size;
     MD_PARSER parser;
+    struct MD_SOURCE_tag* source;
     void* userdata;
 
     /* When this is true, it allows some optimizations. */
@@ -5191,6 +5192,8 @@ abort:
  ***  Processing Tables  ***
  ***************************/
 
+#include "md4c-source.inc"
+
 static void
 md_analyze_table_alignment(MD_CTX* ctx, OFF beg, OFF end, MD_ALIGN* align, int n_align)
 {
@@ -5226,6 +5229,7 @@ md_process_table_cell(MD_CTX* ctx, MD_BLOCKTYPE cell_type, MD_ALIGN align, OFF b
     MD_BLOCK_TD_DETAIL det;
     int ret = 0;
 
+    OFF raw_beg = beg, raw_end = end;
     while(beg < end  &&  ISWHITESPACE(beg))
         beg++;
     while(end > beg  &&  ISWHITESPACE(end-1))
@@ -5236,6 +5240,8 @@ md_process_table_cell(MD_CTX* ctx, MD_BLOCKTYPE cell_type, MD_ALIGN align, OFF b
     line.end = end;
 
     MD_ENTER_BLOCK(cell_type, &det);
+    if(ctx->source)
+        MD_CHECK(md_source_slice(ctx, raw_beg, raw_end));
     MD_CHECK(md_process_normal_block_contents(ctx, &line, 1));
     MD_LEAVE_BLOCK(cell_type, &det);
 
@@ -5278,6 +5284,8 @@ md_process_table_row(MD_CTX* ctx, MD_BLOCKTYPE cell_type, OFF beg, OFF end,
 
     /* Process cells. */
     MD_ENTER_BLOCK(MD_BLOCK_TR, NULL);
+    if(ctx->source)
+        MD_CHECK(md_source_rows(ctx, beg, 1));
     k = 0;
     for(i = 0; i < j-1  &&  k < col_count; i++) {
         if(pipe_offs[i] < pipe_offs[i+1]-1)
@@ -5286,7 +5294,7 @@ md_process_table_row(MD_CTX* ctx, MD_BLOCKTYPE cell_type, OFF beg, OFF end,
     /* Make sure we call enough table cells even if the current table contains
      * too few of them. */
     while(k < col_count)
-        MD_CHECK(md_process_table_cell(ctx, cell_type, align[k++], 0, 0));
+        MD_CHECK(md_process_table_cell(ctx, cell_type, align[k++], end, end));
     MD_LEAVE_BLOCK(MD_BLOCK_TR, NULL);
 
 abort:
@@ -5319,12 +5327,16 @@ md_process_table_block_contents(MD_CTX* ctx, int col_count, const MD_LINE* lines
     md_analyze_table_alignment(ctx, lines[1].beg, lines[1].end, align, col_count);
 
     MD_ENTER_BLOCK(MD_BLOCK_THEAD, NULL);
+    if(ctx->source)
+        MD_CHECK(md_source_rows(ctx, lines[0].beg, 2));
     MD_CHECK(md_process_table_row(ctx, MD_BLOCK_TH,
                         lines[0].beg, lines[0].end, align, col_count));
     MD_LEAVE_BLOCK(MD_BLOCK_THEAD, NULL);
 
     if(n_lines > 2) {
         MD_ENTER_BLOCK(MD_BLOCK_TBODY, NULL);
+        if(ctx->source)
+            MD_CHECK(md_source_rows(ctx, lines[2].beg, n_lines - 2));
         for(line_index = 2; line_index < n_lines; line_index++) {
             MD_CHECK(md_process_table_row(ctx, MD_BLOCK_TD,
                      lines[line_index].beg, lines[line_index].end, align, col_count));
@@ -5436,6 +5448,8 @@ abort:
 static int
 md_process_code_block_contents(MD_CTX* ctx, int is_fenced, const MD_VERBATIMLINE* lines, MD_SIZE n_lines)
 {
+    const MD_VERBATIMLINE* original = lines;
+    MD_SIZE original_count = n_lines;
     if(is_fenced) {
         /* Skip the first line in case of fenced code: It is the fence.
          * (Only the starting fence is present due to logic in md_analyze_line().) */
@@ -5452,6 +5466,18 @@ md_process_code_block_contents(MD_CTX* ctx, int is_fenced, const MD_VERBATIMLINE
         }
     }
 
+    if(ctx->source) {
+        MD_SOURCE* s = ctx->source;
+        unsigned first = md_source_line_at(s, original->beg);
+        unsigned stop = first + original_count;
+        unsigned skip = (unsigned)(lines - original);
+        if(is_fenced && stop < s->n_lines && s->lines[stop].closing_fence)
+            stop++;
+        int rc = md_source_lines(ctx, first, stop, ctx->n_containers, -1,
+                                 skip, stop - first - skip - n_lines);
+        if(rc != 0)
+            return rc;
+    }
     if(n_lines == 0)
         return 0;
 
@@ -5571,8 +5597,16 @@ md_process_leaf_block(MD_CTX* ctx, MD_BLOCK* block)
             break;
     }
 
-    if(!is_in_tight_list  ||  block->type != MD_BLOCK_P)
+    if(!is_in_tight_list  ||  block->type != MD_BLOCK_P) {
         MD_ENTER_BLOCK(block->type, (void*) &det);
+        if(ctx->source && block->type != MD_BLOCK_CODE && block->n_lines > 0) {
+            OFF anchor = (block->type == MD_BLOCK_HTML
+                            ? ((const MD_VERBATIMLINE*)(block + 1))->beg
+                            : ((const MD_LINE*)(block + 1))->beg);
+            unsigned underline = (block->type == MD_BLOCK_H && (block->flags & MD_BLOCK_SETEXT_HEADER));
+            MD_CHECK(md_source_rows(ctx, anchor, block->n_lines + underline));
+        }
+    }
 
     /* Process the block contents accordingly to is type. */
     switch(block->type) {
@@ -5682,6 +5716,8 @@ md_process_all_blocks(MD_CTX* ctx)
 
             if(block->flags & MD_BLOCK_CONTAINER_OPENER) {
                 MD_ENTER_BLOCK(block->type, &det);
+                if(ctx->source)
+                    MD_CHECK(md_source_container(ctx, block->type));
 
                 if(block->type == MD_BLOCK_UL || block->type == MD_BLOCK_OL) {
                     ctx->containers[ctx->n_containers].is_loose = (block->flags & MD_BLOCK_LOOSE_LIST) ? true : false;
@@ -5971,6 +6007,8 @@ md_push_container_bytes(MD_CTX* ctx, MD_BLOCKTYPE type, unsigned start,
     block->flags = flags;
     block->data = data;
     block->n_lines = start;
+    if(ctx->source)
+        MD_CHECK(md_source_container_boundary(ctx->source, flags & MD_BLOCK_CONTAINER_OPENER));
 
 abort:
     return ret;
@@ -6602,6 +6640,10 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
     int prev_line_has_list_loosening_effect = ctx->last_line_has_list_loosening_effect;
     OFF off = beg;
     OFF hr_killer = 0;
+    OFF source_off = beg;
+    /* source_column is the column of a real byte boundary. A structural
+     * prefix can end inside a tab, at content_column. */
+    unsigned source_column = 0, content_column = 0;
     int ret = 0;
 
     line->indent = md_line_indentation(ctx, total_indent, off, &off);
@@ -6619,6 +6661,10 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
         {
             /* Block quote mark. */
             off++;
+            if(ctx->source) {
+                source_off = off;
+                source_column = total_indent + 1;
+            }
             total_indent++;
             line->indent = md_line_indentation(ctx, total_indent, off, &off);
             total_indent += line->indent;
@@ -6636,6 +6682,11 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
             break;
         }
 
+        if(ctx->source) {
+            content_column = total_indent - line->indent;
+            source_off = md_source_indent(ctx, source_off, &source_column, content_column, off);
+            MD_CHECK(md_source_cut(ctx->source, n_parents + 1, source_off));
+        }
         n_parents++;
     }
 
@@ -6643,8 +6694,16 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
         /* Blank line does not need any real indentation to be nested inside
          * a list. */
         if(n_brothers + n_children == 0) {
-            while(n_parents < ctx->n_containers  &&  ctx->containers[n_parents].ch != _T('>'))
+            while(n_parents < ctx->n_containers  &&  ctx->containers[n_parents].ch != _T('>')) {
                 n_parents++;
+                if(ctx->source) {
+                    /* Short blank continuation: all available indentation
+                     * belongs to this list item. */
+                    source_off = off;
+                    content_column = source_column = total_indent;
+                    MD_CHECK(md_source_cut(ctx->source, n_parents, off));
+                }
+            }
         }
     }
 
@@ -6658,6 +6717,8 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
             if(line->indent < ctx->code_indent_offset) {
                 if(md_is_closing_code_fence(ctx, CH(pivot_line->beg), off, &off)) {
                     line->type = MD_LINE_BLANK;
+                    if(ctx->source && n_parents == ctx->n_containers)
+                        ctx->source->lines[ctx->source->line_index].closing_fence = true;
                     ctx->last_line_has_list_loosening_effect = false;
                     break;
                 }
@@ -6809,6 +6870,10 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
                 off = tmp;
 
                 total_indent += container.contents_indent - container.mark_indent;
+                if(ctx->source) {
+                    source_off = off;
+                    source_column = total_indent;
+                }
                 line->indent = md_line_indentation(ctx, total_indent, off, &off);
                 total_indent += line->indent;
                 line->beg = off;
@@ -6828,6 +6893,11 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
                 ctx->containers[n_parents].contents_indent = container.contents_indent;
 
                 n_brothers++;
+                if(ctx->source) {
+                    content_column = total_indent - line->indent;
+                    source_off = md_source_indent(ctx, source_off, &source_column, content_column, off);
+                    MD_CHECK(md_source_cut(ctx->source, n_parents + n_brothers, source_off));
+                }
                 continue;
             }
         }
@@ -6855,6 +6925,10 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
                 /* Noop. Ordered list cannot interrupt a paragraph unless the start index is 1. */
             } else {
                 total_indent += container.contents_indent - container.mark_indent;
+                if(ctx->source) {
+                    source_off = off;
+                    source_column = total_indent;
+                }
                 line->indent = md_line_indentation(ctx, total_indent, off, &off);
                 total_indent += line->indent;
 
@@ -6879,6 +6953,12 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
                     MD_CHECK(md_leave_child_containers(ctx, n_parents + n_brothers));
 
                 n_children++;
+                if(ctx->source) {
+                    content_column = (container.ch == _T('>') ? MIN(total_indent, source_column + 1)
+                                                              : total_indent - line->indent);
+                    source_off = md_source_indent(ctx, source_off, &source_column, content_column, off);
+                    MD_CHECK(md_source_cut(ctx->source, n_parents + n_brothers + n_children, source_off));
+                }
                 MD_CHECK(md_push_container(ctx, &container));
                 continue;
             }
@@ -6984,6 +7064,16 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
         }
 
         break;
+    }
+
+    if(ctx->source && (line->type == MD_LINE_INDENTEDCODE || line->type == MD_LINE_FENCEDCODE)) {
+        MD_SOURCE* s = ctx->source;
+        unsigned indent;
+        if(line->type == MD_LINE_FENCEDCODE && line->enforce_new_block)
+            s->fence_indent = total_indent - content_column;
+        indent = (line->type == MD_LINE_FENCEDCODE ? s->fence_indent : ctx->code_indent_offset);
+        s->lines[s->line_index].code_beg =
+            md_source_indent(ctx, source_off, &source_column, content_column + indent, line->beg);
     }
 
     /* Scan for end of the line. */
@@ -7193,6 +7283,11 @@ md_process_footnote_def(MD_CTX* ctx, MD_FOOTNOTE_DEF* def)
                                 &det.label, &label_build));
 
     MD_ENTER_BLOCK(MD_BLOCK_FOOTNOTE_DEF, &det);
+    if(ctx->source) {
+        unsigned first = md_source_line_at(ctx->source, (OFF)(def->entry.label - ctx->text));
+        unsigned last = md_source_line_at(ctx->source, def->content_lines[def->n_content_lines - 1].beg);
+        MD_CHECK(md_source_lines(ctx, first, last + 1, INT_MAX, INT_MAX, 0, 0));
+    }
     MD_CHECK(md_process_normal_block_contents(ctx, def->content_lines,
                                               def->n_content_lines));
     MD_LEAVE_BLOCK(MD_BLOCK_FOOTNOTE_DEF, &det);
@@ -7218,6 +7313,8 @@ md_process_footnote_defs(MD_CTX* ctx)
           sizeof(MD_FOOTNOTE_DEF), md_footnote_def_cmp_index);
 
     MD_ENTER_BLOCK(MD_BLOCK_FOOTNOTE_DEF_SECTION, NULL);
+    if(ctx->source)
+        MD_CHECK(md_source_slice(ctx, ctx->size, ctx->size));
 
     for(i = 0; i < ctx->footnote_hashtable.n_defs; i++) {
         MD_FOOTNOTE_DEF* def = &ctx->footnote_hashtable.footnote_defs[i];
@@ -7242,11 +7339,15 @@ md_process_doc(MD_CTX *ctx)
     int ret = 0;
 
     MD_ENTER_BLOCK(MD_BLOCK_DOC, NULL);
+    if(ctx->source)
+        MD_CHECK(md_source_slice(ctx, 0, ctx->size));
 
     while(off < ctx->size) {
         if(line == pivot_line)
             line = (line == &line_buf[0] ? &line_buf[1] : &line_buf[0]);
 
+        if(ctx->source)
+            MD_CHECK(md_source_begin_line(ctx->source, off));
         MD_CHECK(md_analyze_line(ctx, off, &off, pivot_line, line));
         MD_CHECK(md_process_line(ctx, &pivot_line, line));
     }
@@ -7258,6 +7359,8 @@ md_process_doc(MD_CTX *ctx)
         MD_CHECK(md_build_footnote_def_hashtable(ctx));
 
     /* Process all blocks. */
+    if(ctx->source)
+        ctx->source->line_index = ctx->source->n_lines;
     MD_CHECK(md_leave_child_containers(ctx, 0));
     /* Report any blank lines trailing the document. */
     MD_CHECK(md_flush_blank_lines(ctx));
@@ -7301,8 +7404,8 @@ abort:
  ***  Public API  ***
  ********************/
 
-int
-md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata)
+static int
+md_parse_impl(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata, MD_SOURCE* source)
 {
     MD_CTX ctx;
     int i;
@@ -7320,6 +7423,7 @@ md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userd
     ctx.size = size;
     memcpy(&ctx.parser, parser, sizeof(MD_PARSER));
     ctx.userdata = userdata;
+    ctx.source = source;
     ctx.code_indent_offset = (ctx.parser.flags & MD_FLAG_NOINDENTEDCODEBLOCKS) ? (OFF)(-1) : 4;
     md_build_mark_char_map(&ctx);
     ctx.doc_ends_with_newline = (size > 0  &&  ISNEWLINE_(text[size-1]));
@@ -7347,5 +7451,23 @@ md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userd
     free(ctx.block_bytes);
     free(ctx.containers);
 
+    return ret;
+}
+
+int
+md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata)
+{
+    return md_parse_impl(text, size, parser, userdata, NULL);
+}
+
+int
+md_parse_source_ranges(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser,
+                       void* userdata, MD_SOURCE_CALLBACK emit)
+{
+    MD_SOURCE source = { .emit = emit };
+    int ret = md_parse_impl(text, size, parser, userdata, emit ? &source : NULL);
+    free(source.lines);
+    free(source.cuts);
+    free(source.containers);
     return ret;
 }

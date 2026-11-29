@@ -17,7 +17,11 @@ static void check_policy(const char *input, size_t size, unsigned width, int col
     int rc=zmd_render(input,size,&options,&output,&length,&error);
     struct zmd_document *document=NULL;
     const char *document_error=NULL;
-    int structured_rc=zmd_render_document(input,size,&options,&document,&document_error);
+    int structured_rc;
+    if (policy==ZMD_WIDTH_WCWIDTH_SUM)
+        structured_rc=zmd_render_document_with_source_ranges(input,size,&options,&document,&document_error);
+    else
+        structured_rc=zmd_render_document(input,size,&options,&document,&document_error);
     assert((rc!=0)==(structured_rc!=0));
     if (!structured_rc) {
         assert(document && !document_error && document->count<=ZMDOWN_PAIR_LIMIT);

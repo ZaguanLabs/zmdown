@@ -487,6 +487,14 @@ typedef MD_PARSER MD_RENDERER;
  */
 int md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata);
 
+/* zmdown extension for its CommonMark and GitHub dialects. Each entered
+ * block receives consecutive content slices (index 1..N), then its extent
+ * (is_extent=1, index=N). Offsets are zero-based and end-exclusive. */
+#define MD_SOURCE_RESOURCE_ERROR (-2) /* Source index limit or allocation failure. */
+typedef int (*MD_SOURCE_CALLBACK)(MD_OFFSET beg, MD_OFFSET end, MD_SIZE index,
+                                  int is_extent, void* userdata);
+int md_parse_source_ranges(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser,
+                           void* userdata, MD_SOURCE_CALLBACK emit);
 
 #ifdef __cplusplus
     }  /* extern "C" { */

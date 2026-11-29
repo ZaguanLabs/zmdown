@@ -47,7 +47,7 @@ features=$(zmdown --features 2>/dev/null) || return 1
 multiple choices are supported:
 
 ```text
-spans=1 code-blocks=1 span-roles=1 graphemes=17.0.0 width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2 width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline
+spans=1 code-blocks=1 source-ranges=1 span-roles=1 graphemes=17.0.0 width-policy=unicode-17.0.0-egc-max-wcwidth-emoji2 width-policies=unicode,wcwidth-sum cluster-styles=preserve,first-base soft-breaks=space,newline
 ```
 
 `width-policy` identifies the unchanged default; `width-policies` and
@@ -128,6 +128,80 @@ wrapped code rows reference the same code block.
 
 Block numbers identify blocks within a single result. They are not stable
 source anchors, source byte offsets, or reusable document handles.
+
+## Original source ranges
+
+Request `--source-ranges` together with `--spans NAME` to locate a block
+in the input or recover its original bytes. Check for the token
+`source-ranges=1` in `zmdown --features`. A successful request adds the
+following keys to schema 1. Ordinary structured output omits these keys.
+
+| Key | Value |
+| --- | --- |
+| `source_ranges` | `1`, the source map version |
+| `block,B,source_start`, `block,B,source_end` | Contiguous extent of the block, including its own opening and closing syntax |
+| `block,B,content_range_count` | Number of nonempty slices to concatenate for the block's contents |
+| `block,B,content_range,R,start`, `block,B,content_range,R,end` | Slice `R`, in source order, numbered from 1 |
+
+All offsets count **bytes** from the beginning of the exact input passed by
+`--text`, file, or stdin. Starts are inclusive and ends are exclusive. The
+slices lie within the extent and adjacent slices are coalesced. Width,
+wrapping, styling, and sanitization have no effect on the coordinates. The
+caller owns the original input, including any terminal controls it contains.
+Use rendered text for display and source slices for byte-exact extraction.
+
+For example, this Zsh function copies a selected block into `REPLY`. Its
+caller keeps the original `markdown` scalar and the resulting `document`
+association in scope. Disabling `MULTIBYTE` locally makes Zsh subscripts
+count bytes. Direct assignment preserves trailing newlines.
+
+```zsh
+typeset -A document
+zmdown --spans document --source-ranges --text "$markdown" || return
+
+copy_block() {
+  emulate -L zsh
+  unsetopt MULTIBYTE
+  local key=block,$1 range
+  local -i i start end
+  [[ $document[source_ranges] == 1 && -n ${document[$key,kind]} ]] || return 1
+  REPLY=''
+  for (( i=1; i<=document[$key,content_range_count]; ++i )); do
+    range=$key,content_range,$i
+    start=$document[$range,start]
+    end=$document[$range,end]
+    REPLY+=${markdown[start+1,end]}
+  done
+}
+```
+
+- The document covers the complete input. Line-based blocks include the final
+  LF, CRLF, or CR when present. Their extent begins after any enclosing prefix
+  on the first line and runs through the last line MD4C assigned to the block.
+- Quote content removes that quote's marker and up to one following column
+  of whitespace on each marked line. Nested quote or list markers survive.
+  List content keeps item markers. Selecting an item removes its own marker
+  and continuation indentation and retains task checkboxes. Lazy continuation
+  lines retain their bytes after any enclosing prefixes actually present.
+- Code content excludes both fences and strips structural indentation. An
+  empty fence has zero ranges. An unclosed fence ends with the last body byte.
+  Indented code omits leading and trailing blank body lines as MD4C does.
+  Indentation uses four-column tab stops. A tab wholly consumed by structural
+  indentation is skipped. A tab crossing into content is included whole.
+- Paragraphs, headings, rules and HTML retain their Markdown after enclosing
+  prefixes, including inline markup, heading marks, and trailing spaces.
+  Reference definitions consumed before a paragraph fall outside its extent.
+- Table heads include the delimiter line. Rows cover their source line. Cells
+  cover the bytes between separators, including cell padding. A synthesized
+  missing cell has an empty extent at the parsed row end. The generated GFM
+  footnote section has an empty extent at EOF. Each referenced definition
+  maps back to its own Markdown at its original location.
+
+The C entry point is `zmd_render_document_with_source_ranges()`. It uses the
+same options, result ownership and failure contract as `zmd_render_document()`.
+Only the mapped path allocates source records. Its temporary index supports
+1,048,576 physical lines, 4,194,304 prefix offsets and 100,000 containers per
+document. Source fields also count toward the shared structured-output limits.
 
 ## Code contents
 

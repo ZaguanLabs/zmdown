@@ -818,6 +818,22 @@ static void number_field(struct context *c, size_t value, const char *prefix, co
     p=decimal(end,value);
     field_pair(c,p,(size_t)(end-p),prefix,field);
 }
+/* MD4C reports each complete source map while its owning block is current. */
+static int source_range(MD_OFFSET start, MD_OFFSET end, MD_SIZE index, int extent, void *userdata) {
+    struct context *c=userdata;
+    char key[64];
+    size_t prefix=index_prefix(key,"block,",c->current->id);
+    if (extent) {
+        number_field(c,start,key,"source_start");
+        number_field(c,end,key,"source_end");
+        number_field(c,index,key,"content_range_count");
+    } else {
+        index_prefix(key+prefix,"content_range,",index);
+        number_field(c,start,key,"start");
+        number_field(c,end,key,"end");
+    }
+    return c->error!=NULL;
+}
 static void glyph_pair(struct context *c, struct glyphs *v, const char *prefix, const char *field) {
     size_t i, length=0; char *text;
     for (i=0;i<v->count;++i) length+=v->items[i].length;
@@ -968,7 +984,7 @@ void zmd_document_free(struct zmd_document *document) {
 }
 static int render(const char *input, size_t length, const struct zmd_options *options,
                   char **result, size_t *result_length, struct zmd_document *document,
-                  const char **error) {
+                  int source_ranges, const char **error) {
     struct context c={0}; struct prefix prefix={{0},{0},1};
     MD_PARSER parser={0}; int status;
     *result=NULL; *result_length=0; *error=NULL;
@@ -990,7 +1006,11 @@ static int render(const char *input, size_t length, const struct zmd_options *op
     if (options->hard_soft_breaks) parser.flags|=MD_FLAG_HARD_SOFT_BREAKS;
     parser.enter_block=enter_block; parser.leave_block=leave_block;
     parser.enter_span=enter_span; parser.leave_span=leave_span; parser.text=text_callback;
-    status=md_parse(input,(MD_SIZE)length,&parser,&c);
+    if (source_ranges) {
+        number_pair(&c,1,"source_ranges");
+        status=md_parse_source_ranges(input,(MD_SIZE)length,&parser,&c,source_range);
+    } else status=md_parse(input,(MD_SIZE)length,&parser,&c);
+    if (status==MD_SOURCE_RESOURCE_ERROR) fail(&c,"source map exceeds resource limits or available memory");
     if (status && !c.error) fail(&c,"Markdown parser failed");
     if (!c.error && c.root) render_block(&c,c.root,&prefix);
     /* Ensure even an empty successful result is an owned, terminated string. */
@@ -1007,15 +1027,24 @@ static int render(const char *input, size_t length, const struct zmd_options *op
 
 int zmd_render(const char *input, size_t length, const struct zmd_options *options,
                char **result, size_t *result_length, const char **error) {
-    return render(input,length,options,result,result_length,NULL,error);
+    return render(input,length,options,result,result_length,NULL,0,error);
 }
-int zmd_render_document(const char *input, size_t length, const struct zmd_options *options,
-                        struct zmd_document **result, const char **error) {
+static int render_document(const char *input, size_t length, const struct zmd_options *options,
+                           int source_ranges, struct zmd_document **result, const char **error) {
     struct zmd_document *document=calloc(1,sizeof(struct document_storage));
     char *text=NULL; size_t text_length=0; int status;
     *result=NULL; *error=NULL;
     if (!document) { *error="out of memory"; return 1; }
-    status=render(input,length,options,&text,&text_length,document,error); free(text);
+    status=render(input,length,options,&text,&text_length,document,source_ranges,error); free(text);
     if (status) { zmd_document_free(document); return status; }
     *result=document; return 0;
+}
+
+int zmd_render_document(const char *input, size_t length, const struct zmd_options *options,
+                        struct zmd_document **result, const char **error) {
+    return render_document(input,length,options,0,result,error);
+}
+int zmd_render_document_with_source_ranges(const char *input, size_t length, const struct zmd_options *options,
+                                           struct zmd_document **result, const char **error) {
+    return render_document(input,length,options,1,result,error);
 }

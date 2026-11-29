@@ -45,7 +45,7 @@ cp "$project_root/src/grapheme.c" "$build_root/Src/Modules/zmd_grapheme.c"
 cp "$project_root/src/render.c" "$build_root/Src/Modules/zmd_render.c"
 cp "$project_root/vendor/md4c/md4c.c" "$build_root/Src/Modules/zmd_md4c.c"
 cp "$project_root/vendor/md4c/entity.c" "$build_root/Src/Modules/zmd_entity.c"
-cp "$project_root/vendor/md4c/"{md4c,entity}.h "$build_root/Src/Modules/"
+cp "$project_root/vendor/md4c/md4c-source.inc" "$project_root/vendor/md4c/"{md4c,entity}.h "$build_root/Src/Modules/"
 if [[ ! -f $build_root/config.status ]]; then
   (cd "$build_root"; ./configure --enable-dynamic)
 elif ! awk '$1 == "name=zmdown" { found = 1 } END { exit !found }' "$build_root/config.modules"; then

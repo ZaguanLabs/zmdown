@@ -11,5 +11,6 @@ zmdown.o zmdown..o zmd_render.o zmd_render..o: $(sdir)/render.h
 zmd_render.o zmd_render..o zmd_md4c.o zmd_md4c..o: $(sdir)/md4c.h
 zmd_render.o zmd_render..o zmd_entity.o zmd_entity..o: $(sdir)/entity.h
 zmdown.o zmdown..o zmd_render.o zmd_render..o zmd_grapheme.o zmd_grapheme..o: $(sdir)/grapheme.h
+zmd_md4c.o zmd_md4c..o: $(sdir)/md4c-source.inc
 zmd_grapheme.o zmd_grapheme..o: $(sdir)/grapheme_data.h
 Make

@@ -21,7 +21,7 @@ zmdown --spans document --width 60 --text "$message"
 print -r -- "$document[line,1,text]"
 ```
 
-**Status: working development version, 0.1.0-dev.** The C module includes its
+**Version 0.1.0.** The C module includes its
 pinned MD4C parser and its own terminal renderer. Rendering needs no external
 commands, shared Markdown library, curses session, or application framework.
 The project is independent of other Zsh modules.
@@ -86,6 +86,7 @@ per call. `--` ends option processing for filenames beginning with a dash.
 | `--text MARKDOWN` | Render the quoted string. |
 | `-v NAME`, `--variable NAME` | Assign to an ordinary writable scalar without printing. Function-local variables work. |
 | `--spans NAME` | Atomically replace a declared writable association with schema 1 lines, spans, widths, and block metadata. No stdout or ANSI. |
+| `--source-ranges` | Include original byte extents and ordered content slices for each block in `--spans` output. |
 | `--features` | Print feature/schema tokens for capability detection. |
 | `-w N`, `--width N` | Width in terminal cells, 1–4096. Defaults to stdout's terminal width, or 80. |
 | `--width-policy NAME` | `unicode` (default) or `wcwidth-sum` compatibility accounting; both keep graphemes intact. |
@@ -115,7 +116,7 @@ documents end in a newline.
 
 The [structured API reference](docs/structured-output.md) documents all keys,
 style bit flags, code metadata, cell measurement, and limits, with examples.
-`zmdown --features` advertises `spans=1` and the supported width/style choices.
+`zmdown --features` advertises `spans=1`, `source-ranges=1` and the supported width/style choices.
 Applications whose drawing backend sums scalar widths can opt in independently:
 
 ```zsh
@@ -182,13 +183,18 @@ These bound native allocations and fail with a diagnostic.
 
 ## Verification and internals
 
-`make test` runs 38 actual builtin tests, including PTY behavior and native
+`make test` runs 41 actual builtin tests, including PTY behavior and native
 structured parameters, three build-diagnostic tests, and the 652-example CommonMark 0.31.2 corpus. Parser conformance compares normalized HTML
 through MD4C's test-only HTML renderer; code whitespace stays significant.
 The terminal renderer separately runs those inputs at four widths with and
 without color, checking cell budgets, UTF-8, and terminal-control handling.
 Another 20,864 layouts verify that ordered spans reconstruct plain rows exactly
 across all four width/style combinations and both soft-break modes.
+Source-map tests check the Podex quote and fenced-code byte ranges at widths
+12 and 80, including the leading tab and CRLFs. They cover nested containers,
+empty and unclosed fences, a missing final newline, split indentation tabs,
+binary input and atomic failure. All 652 CommonMark examples also check
+range bounds, ordering and width independence at widths 20 and 80.
 All 766 Unicode 17 grapheme-boundary corpus cases pass; tests also check emoji
 widths, negative scalar widths, cross-style and combining-only clusters, code
 metadata, tab stops, large cluster widths, and atomic failures.

@@ -138,7 +138,7 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
     size_t input_length=0, rendered_length=0;
     const char *error=NULL;
     struct zmd_document *document=NULL;
-    int source_ranges=0, color=-1, end_options=0, rc=0, fd=0, meta_length=0;
+    int source_ranges=0, color=-1, end_options=0, rc=0, fd=-1, meta_length=0;
     for (;*args;++args) {
         char *arg=*args, *value=NULL;
         if (!end_options && !strcmp(arg,"--")) { end_options=1; continue; }
@@ -235,8 +235,8 @@ bin_zmdown(char *name, char **args, UNUSED(Options ops), UNUSED(int func))
             fd=open(filename,O_RDONLY); zsfree(filename);
             if (fd<0) { zwarnnam(name,"cannot open input: %e",errno); return 1; }
         }
-        rc=read_input(fd,&input,&input_length);
-        if (fd!=0) close(fd);
+        rc=read_input(fd>=0 ? fd : STDIN_FILENO,&input,&input_length);
+        if (fd>=0) close(fd);
         if (rc) { zwarnnam(name,rc==2?"input exceeds 4 MiB":"cannot read input"); return 1; }
     }
     if (source_ranges) rc=zmd_render_document_with_source_ranges(input,input_length,&options,&document,&error);

@@ -21,7 +21,7 @@ zmdown --spans document --width 60 --text "$message"
 print -r -- "$document[line,1,text]"
 ```
 
-**Version 0.1.1.** The C module includes its
+**Version 0.1.2.** The C module includes its
 pinned MD4C parser and its own terminal renderer. Rendering needs no external
 commands, shared Markdown library, curses session, or application framework.
 The project is independent of other Zsh modules.
@@ -183,7 +183,7 @@ These bound native allocations and fail with a diagnostic.
 
 ## Verification and internals
 
-`make test` runs 41 actual builtin tests, including PTY behavior and native
+`make test` runs 42 actual builtin tests, including PTY behavior and native
 structured parameters, three build-diagnostic tests, and the 652-example CommonMark 0.31.2 corpus. Parser conformance compares normalized HTML
 through MD4C's test-only HTML renderer; code whitespace stays significant.
 The terminal renderer separately runs those inputs at four widths with and
@@ -213,14 +213,16 @@ across terminals.
 tests with AddressSanitizer and UndefinedBehaviorSanitizer: 4,000 deterministic
 inputs and 99 Unicode table widths across all four policy combinations in
 both scalar and structured modes, plus large allocations and glyph/node/input
-limit boundaries. If the default
+limit boundaries. Code-block cases check tabs expanded exactly to the glyph
+limit and one byte beyond it. If the default
 compiler lacks sanitizer runtimes, use `make sanitize SANITIZER_CC=clang` with
 an available Clang toolchain.
 
 `make bench` measures the standalone core and matching Zsh builtin, writing
-sample timings to `.build/bench/results.json`. See the
-[profiling report](docs/performance.md) for measured improvements, benchmark
-methodology, reproduction commands, and exact baseline comparison coverage.
+sample timings to `.build/bench/results.json`. It includes source ranges,
+internal tabs, and code with a late Unicode line. The December report includes
+peak heap, native assignment, and a comparison using this README.
+[Profiling results and reproduction commands](docs/performance-2026-12.md)
 
 `src/zmdown.c` implements the shell boundary; `src/render.c` implements a
 per-call document tree, text normalization, cell layout, tables, and both ANSI

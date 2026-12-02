@@ -8,7 +8,9 @@ that these files are the release tarball.
 The local source-range extension adds an optional parser entry point to
 `md4c.h` and hooks in `md4c.c`. Its per-parse index lives in
 `md4c-source.inc`. The upstream `md_parse()` signature and `MD_PARSER`
-layout are preserved. All other upstream source files are unmodified.
+layout are preserved. A local fix in `md_text_with_null_replacement()`
+consumes each NUL after reporting its replacement, so verbatim text
+callbacks receive it exactly once. All other upstream source files are unmodified.
 
 The pinned revision fixes code-span newline whitespace differences found when
 testing release 0.5.3 against CommonMark 0.31.2. The pinned parser passes all 652

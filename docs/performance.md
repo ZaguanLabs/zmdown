@@ -1,5 +1,9 @@
 # Profiling and optimization, 2026-09-12
 
+This historical report and its reproduction commands use commit `312b955`.
+The December follow-up measures code blocks, source ranges, and the native
+builtin against zmdown 0.1.1. [December profiling report](performance-2026-12.md)
+
 The optimized renderer preserves the public API, exact output bytes (including
 SGR sequences), structured pair order, width/style policies, and resource limits.
 All 82 measured cases improved against commit

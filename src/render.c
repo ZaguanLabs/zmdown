@@ -19,7 +19,8 @@ struct node {
     int tight, task, align, autolink, fenced;
     unsigned id;
     char *text, *extra;
-    size_t length, extra_length;
+    union { size_t length; size_t ascii_code_length; }; /* text or validated code block */
+    size_t extra_length;
     struct node *child, *last, *next, *parent, *allocated_next;
 };
 struct buffer { char *data; size_t length, capacity; };
@@ -49,6 +50,7 @@ struct context {
 /* Indices fit in unsigned: every inline buffer is capped at 2,097,152 glyphs. */
 struct glyph { char bytes[4]; unsigned char length, style, kind, decoration; unsigned cp, width, end; };
 enum { NORMAL, SPACE, BREAK, TAB };
+#define GLYPH_LIMIT (2u * 1024u * 1024u)
 struct glyphs { struct glyph *items; size_t count, capacity; };
 struct prefix { char first[1024], rest[1024]; int pending; };
 struct row { size_t start, end; unsigned width; };
@@ -278,7 +280,7 @@ static void push_cp(struct context *c, struct glyphs *v, unsigned cp, unsigned s
         }
     }
     g.style=(unsigned char)style; g.cp=cp; g.decoration=c->decoration;
-    if (reserve(c,(void **)&v->items,&v->capacity,v->count+1,sizeof(g),2u*1024u*1024u)) return;
+    if (reserve(c,(void **)&v->items,&v->capacity,v->count+1,sizeof(g),GLYPH_LIMIT)) return;
     v->items[v->count++]=g;
 }
 static void add_text(struct context *c, struct glyphs *v, const char *s, size_t length,
@@ -293,7 +295,7 @@ static void add_text(struct context *c, struct glyphs *v, const char *s, size_t 
             do {
                 if (byte!=' ' || literal || !v->count || v->items[v->count-1].kind!=SPACE) {
                     if (v->count==v->capacity && reserve(c,(void **)&v->items,&v->capacity,
-                            v->count+1,sizeof(*v->items),2u*1024u*1024u)) return;
+                            v->count+1,sizeof(*v->items),GLYPH_LIMIT)) return;
                     v->items[v->count++]=(struct glyph){.bytes={(char)byte}, .length=1,
                         .style=(unsigned char)style, .kind=byte==' ' && !literal ? SPACE : NORMAL,
                         .decoration=(unsigned char)c->decoration, .cp=byte};
@@ -492,7 +494,7 @@ static void expand_tabs(struct context *c, struct glyphs *v) {
             while (n--) { push_cp(c,&result,' ',g.style,1); ++column; }
             c->decoration=previous;
         } else {
-            if (reserve(c,(void **)&result.items,&result.capacity,result.count+1,sizeof(g),2u*1024u*1024u)) break;
+            if (reserve(c,(void **)&result.items,&result.capacity,result.count+1,sizeof(g),GLYPH_LIMIT)) break;
             result.items[result.count++]=g;
             if (g.kind==BREAK) column=0; else column+=g.width;
         }
@@ -533,6 +535,73 @@ static void emit_wrapped(struct context *c, struct glyphs *v, struct prefix *p, 
         if (c->error) break;
         emit_prefix(c,p); emit_range(c,v,r.start,r.end); puts_out(c,"\n");
     }
+}
+/* An ASCII code body has one style and each printable byte occupies one
+ * cell after tab expansion. Validate before emission so any other callback or
+ * byte goes through the normal sanitization and grapheme pipeline. */
+static int render_ascii_code(struct context *c, struct node *block, struct prefix *prefix) {
+    size_t raw=0, extra=0, column=0;
+    int has_tabs=0;
+    if (c->error) return 1;
+    for (struct node *n=block->child;n;n=n->next) {
+        if (n->category!=TEXT || n->type!=MD_TEXT_CODE) return 0;
+        raw+=n->length;
+        for (size_t i=0;i<n->length;++i) {
+            unsigned char byte=(unsigned char)n->text[i];
+            if (byte=='\n') column=0;
+            else if (byte=='\t') {
+                size_t padding=4-column%4;
+                has_tabs=1; extra+=padding-1; column+=padding;
+            } else if (byte>=32 && byte<127) ++column;
+            else return 0;
+        }
+    }
+    if (raw+extra>GLYPH_LIMIT) return fail(c,"document exceeds renderer resource limits");
+    if (!raw) return 1;
+
+    char *body=malloc(raw+extra);
+    if (!body) return fail(c,"out of memory");
+    /* MD4C may split indentation and line endings into separate callbacks. */
+    size_t used=0;
+    column=0;
+    for (struct node *n=block->child;n;n=n->next) {
+        if (!has_tabs) {
+            memcpy(body+used,n->text,n->length); used+=n->length;
+            continue;
+        }
+        for (size_t i=0;i<n->length;++i) {
+            char byte=n->text[i];
+            if (byte=='\t') {
+                size_t padding=4-column%4;
+                memset(body+used,' ',padding);
+                used+=padding; column+=padding;
+            } else {
+                body[used++]=byte;
+                column=byte=='\n' ? 0 : column+1;
+            }
+        }
+    }
+    /* Every physical line, including an empty one, emits at least one row. */
+    size_t width=c->options.width-prefix_width(c,prefix);
+    for (size_t pos=0;pos<used && !c->error;) {
+        const char *lf=memchr(body+pos,'\n',used-pos);
+        size_t end=lf ? (size_t)(lf-body) : used;
+        do {
+            size_t take=end-pos<width ? end-pos : width;
+            emit_prefix(c,prefix);
+            if (take) {
+                style_out(c,CODE); output(c,body+pos,take); style_out(c,0);
+            }
+            puts_out(c,"\n");
+            pos+=take;
+        } while (pos<end && !c->error);
+        if (lf) ++pos;
+    }
+    free(body);
+    /* A nonzero length lets structured serialization copy these validated
+     * callback bytes verbatim, retaining pre-layout tabs and newlines. */
+    block->ascii_code_length=raw;
+    return 1;
 }
 static void render_children(struct context *, struct node *, struct prefix *, int);
 static void render_table(struct context *, struct node *, struct prefix *);
@@ -581,7 +650,7 @@ static void render_block(struct context *c, struct node *n, struct prefix *p) {
         c->decoration=0;
         emit_wrapped(c,&text,&q,0); free(text.items); memset(&text,0,sizeof(text));
         c->label=0;
-        if (!extend_prefix(c,&q,"| ","| ")) {
+        if (!extend_prefix(c,&q,"| ","| ") && !render_ascii_code(c,n,&q)) {
             inline_nodes(c,n->child,&text,CODE,1); emit_wrapped(c,&text,&q,1);
         }
         p->pending=0; break;
@@ -672,13 +741,13 @@ static void render_table(struct context *c, struct node *n, struct prefix *p) {
                 struct glyphs *header=&cells[col].text, *body=&cells[(size_t)r*columns+col].text;
                 for (i=0;i<header->count;++i) {
                     struct glyph g=header->items[i];
-                    if (reserve(c,(void **)&line.items,&line.capacity,line.count+1,sizeof(g),2u*1024u*1024u)) break;
+                    if (reserve(c,(void **)&line.items,&line.capacity,line.count+1,sizeof(g),GLYPH_LIMIT)) break;
                     line.items[line.count++]=g;
                 }
                 c->decoration=1; add_string(c,&line,": ",0); c->decoration=0;
                 for (i=0;i<body->count;++i) {
                     struct glyph g=body->items[i];
-                    if (reserve(c,(void **)&line.items,&line.capacity,line.count+1,sizeof(g),2u*1024u*1024u)) break;
+                    if (reserve(c,(void **)&line.items,&line.capacity,line.count+1,sizeof(g),GLYPH_LIMIT)) break;
                     line.items[line.count++]=g;
                 }
                 emit_wrapped(c,&line,p,0); free(line.items);
@@ -767,27 +836,37 @@ static const char *block_kind(int type) {
     default: return "unknown";
     }
 }
-static void pair_key(struct context *c, const char *value, size_t length, const char *key, int n) {
-    char *k, *v;
-    struct document_storage *storage=(struct document_storage *)c->document;
-    if (c->error) return;
-    if (n<0 || n>=128) { fail(c,"structured key exceeds limit"); return; }
-    if (length+(size_t)n+2>ZMDOWN_OUTPUT_LIMIT-c->pair_bytes) {
-        fail(c,"structured output exceeds 32 MiB"); return;
+/* Reserve both terminated strings in their final arena slot. Some values
+ * (notably code metadata) are assembled from several parser callbacks. */
+static char *field_storage(struct context *c, const char *prefix, const char *field,
+                           size_t length) {
+    if (c->error) return NULL;
+    size_t a=strlen(prefix), b=strlen(field), bytes=a+b+length+2;
+    if (a+b>=128) { fail(c,"structured key exceeds limit"); return NULL; }
+    if (bytes>ZMDOWN_OUTPUT_LIMIT-c->pair_bytes) {
+        fail(c,"structured output exceeds 32 MiB"); return NULL;
     }
     if (reserve(c,(void **)&c->document->pairs,&c->pair_capacity,
-                (c->document->count+1)*2+1,sizeof(char *),ZMDOWN_PAIR_LIMIT*2+1)) return;
-    k=arena_alloc(c,&storage->strings,(size_t)n+length+2,1);
-    if (!k) return;
-    v=k+(size_t)n+1;
-    memcpy(k,key,(size_t)n+1); if (length) memcpy(v,value,length); v[length]=0;
-    c->document->pairs[c->document->count*2]=k;
-    c->document->pairs[c->document->count*2+1]=v;
+                (c->document->count+1)*2+1,sizeof(char *),ZMDOWN_PAIR_LIMIT*2+1)) return NULL;
+    struct document_storage *storage=(struct document_storage *)c->document;
+    char *key=arena_alloc(c,&storage->strings,bytes,1);
+    if (!key) return NULL;
+    memcpy(key,prefix,a); memcpy(key+a,field,b+1);
+    char *value=key+a+b+1;
+    value[length]=0;
+    c->document->pairs[c->document->count*2]=key;
+    c->document->pairs[c->document->count*2+1]=value;
     ++c->document->count; c->document->pairs[c->document->count*2]=NULL;
-    c->pair_bytes+=length+(size_t)n+2;
+    c->pair_bytes+=bytes;
+    return value;
+}
+static void field_pair(struct context *c, const char *value, size_t length,
+                       const char *prefix, const char *field) {
+    char *dest=field_storage(c,prefix,field,length);
+    if (dest && length) memcpy(dest,value,length);
 }
 static void pair(struct context *c, const char *value, size_t length, const char *key) {
-    pair_key(c,value,length,key,(int)strlen(key));
+    field_pair(c,value,length,"",key);
 }
 static char *decimal(char *end, size_t value) {
     do { *--end=(char)('0'+value%10); value/=10; } while (value);
@@ -805,13 +884,6 @@ static size_t index_prefix(char *key, const char *label, size_t index) {
 static void number_pair(struct context *c, size_t value, const char *key) {
     char number[3*sizeof(size_t)+1], *end=number+sizeof(number), *p=decimal(end,value);
     pair(c,p,(size_t)(end-p),key);
-}
-static void field_pair(struct context *c, const char *value, size_t length,
-                        const char *prefix, const char *field) {
-    char key[128]; size_t a=strlen(prefix), b=strlen(field);
-    if (a+b>=sizeof(key)) { fail(c,"structured key exceeds limit"); return; }
-    memcpy(key,prefix,a); memcpy(key+a,field,b+1);
-    pair_key(c,value,length,key,(int)(a+b));
 }
 static void number_field(struct context *c, size_t value, const char *prefix, const char *field) {
     char number[3*sizeof(size_t)+1], *end=number+sizeof(number), *p=end;
@@ -837,13 +909,12 @@ static int source_range(MD_OFFSET start, MD_OFFSET end, MD_SIZE index, int exten
 static void glyph_pair(struct context *c, struct glyphs *v, const char *prefix, const char *field) {
     size_t i, length=0; char *text;
     for (i=0;i<v->count;++i) length+=v->items[i].length;
-    text=malloc(length+1);
-    if (!text) { fail(c,"out of memory"); return; }
+    text=field_storage(c,prefix,field,length);
+    if (!text) return;
     length=0;
     for (i=0;i<v->count;++i) {
         memcpy(text+length,v->items[i].bytes,v->items[i].length); length+=v->items[i].length;
     }
-    field_pair(c,text,length,prefix,field); free(text);
 }
 /* Normalize styles only after layout: generated indentation and table padding
  * may share a grapheme with a leading combining mark or trailing prepend. */
@@ -970,10 +1041,19 @@ static void collect_document(struct context *c) {
         if (n->type==MD_BLOCK_CODE) {
             struct glyphs code={0}, language={0};
             number_field(c,(size_t)n->fenced,key,"fenced");
-            inline_nodes(c,n->child,&code,CODE,1);
+            if (n->ascii_code_length) {
+                char *raw=field_storage(c,key,"text",n->ascii_code_length);
+                if (!raw) return;
+                size_t used=0;
+                for (struct node *chunk=n->child;chunk;chunk=chunk->next) {
+                    memcpy(raw+used,chunk->text,chunk->length); used+=chunk->length;
+                }
+            } else {
+                inline_nodes(c,n->child,&code,CODE,1);
+                glyph_pair(c,&code,key,"text"); free(code.items);
+            }
             add_attribute(c,&language,n->extra,n->extra_length,0);
-            glyph_pair(c,&code,key,"text"); glyph_pair(c,&language,key,"language");
-            free(code.items); free(language.items);
+            glyph_pair(c,&language,key,"language"); free(language.items);
         }
     }
 }

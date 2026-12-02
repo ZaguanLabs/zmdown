@@ -24,15 +24,18 @@ int main(int argc, char **argv) {
     int mode = atoi(argv[2]), iterations = atoi(argv[6]), samples = atoi(argv[7]);
     struct zmd_options options = {(unsigned)atoi(argv[3]), mode == 1, 1, 1,
         (enum zmd_width_policy)atoi(argv[4]), (enum zmd_cluster_styles)atoi(argv[5]), 0};
-    if (iterations < 1 || samples < 1) return 2;
+    if (mode < 0 || mode > 3 || iterations < 1 || samples < 1) return 2;
     for (int sample = -1; sample < samples; ++sample) {
         double start = now();
         for (int i = 0; i < iterations; ++i) {
             const char *error = NULL;
             int rc;
-            if (mode == 2) {
+            if (mode >= 2) {
                 struct zmd_document *document = NULL;
-                rc = zmd_render_document(input, length, &options, &document, &error);
+                if (mode == 3)
+                    rc = zmd_render_document_with_source_ranges(input, length, &options, &document, &error);
+                else
+                    rc = zmd_render_document(input, length, &options, &document, &error);
                 zmd_document_free(document);
             } else {
                 char *output = NULL; size_t size = 0;

@@ -77,6 +77,25 @@ int main(void) {
     memset(large,'x',2u*1024u*1024u+1);
     check_policy(large,2u*1024u*1024u,4096,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
     check_policy(large,2u*1024u*1024u+1,4096,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
+    /* The expanded code buffer counts literal tab spaces and the final LF.
+     * With one extra content byte, both APIs must fail without a result. */
+    const size_t tabs=524287;
+    memcpy(large,"```\nx",5);
+    memset(large+5,'\t',tabs);
+    for (unsigned extra=0;extra<=1;++extra) {
+        size_t end=5+tabs+3+extra;
+        memset(large+5+tabs,'x',3+extra);
+        memcpy(large+end,"\n```",4);
+        struct zmd_options options={.width=4096};
+        char *out=NULL; size_t length=0; const char *error=NULL;
+        int rc=zmd_render(large,end+4,&options,&out,&length,&error);
+        assert(extra ? rc && !out && error : !rc && out && !error);
+        free(out);
+        struct zmd_document *doc=NULL;
+        rc=zmd_render_document_with_source_ranges(large,end+4,&options,&doc,&error);
+        assert(extra ? rc && !doc && error : !rc && doc && !error);
+        zmd_document_free(doc);
+    }
     for (size_t i=0;i<40000;++i) memcpy(large+i*4,"*x* ",4);
     check_policy(large,160000,80,0,ZMD_WIDTH_UNICODE,ZMD_STYLES_PRESERVE);
     memset(large,' ',ZMDOWN_INPUT_LIMIT+1);

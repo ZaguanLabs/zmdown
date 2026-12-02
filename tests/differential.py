@@ -25,21 +25,24 @@ class Document(C.Structure):
 
 
 class Renderer:
-    def __init__(self, path):
+    def __init__(self, path, source_ranges):
         self.lib = C.CDLL(str(Path(path).resolve()))
         self.lib.zmd_render.argtypes = [C.c_char_p, C.c_size_t, C.POINTER(Options),
             C.POINTER(C.c_void_p), C.POINTER(C.c_size_t), C.POINTER(C.c_char_p)]
         self.lib.zmd_render_document.argtypes = [C.c_char_p, C.c_size_t, C.POINTER(Options),
             C.POINTER(C.POINTER(Document)), C.POINTER(C.c_char_p)]
+        if source_ranges:
+            self.lib.zmd_render_document_with_source_ranges.argtypes = self.lib.zmd_render_document.argtypes
         self.lib.zmd_document_free.argtypes = [C.POINTER(Document)]
         self.free = C.CDLL(None).free
         self.free.argtypes = [C.c_void_p]
 
-    def render(self, text, options, structured):
+    def render(self, text, options, mode):
         error = C.c_char_p()
-        if structured:
+        if mode != "scalar":
             doc = C.POINTER(Document)()
-            rc = self.lib.zmd_render_document(text, len(text), C.byref(options), C.byref(doc), C.byref(error))
+            render = self.lib.zmd_render_document_with_source_ranges if mode == "ranges" else self.lib.zmd_render_document
+            rc = render(text, len(text), C.byref(options), C.byref(doc), C.byref(error))
             try:
                 return rc, error.value, tuple(doc.contents.pairs[i] for i in range(doc.contents.count*2)) if doc else None
             finally:
@@ -56,18 +59,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline')
     parser.add_argument('candidate', nargs='?', default=str(ROOT / '.build/conformance.so'))
+    parser.add_argument('--source-ranges', action='store_true',
+                        help='Also compare ordered source map fields (both cores must support them)')
     args = parser.parse_args()
     locale.setlocale(locale.LC_ALL, '')
-    baseline, candidate = Renderer(args.baseline), Renderer(args.candidate)
+    baseline = Renderer(args.baseline, args.source_ranges)
+    candidate = Renderer(args.candidate, args.source_ranges)
+    modes = ("scalar", "spans", "ranges") if args.source_ranges else ("scalar", "spans")
     count = 0
 
     def check(text, settings):
         nonlocal count
         options = Options(*settings)
-        for structured in (False, True):
-            expected = baseline.render(text, options, structured)
-            actual = candidate.render(text, options, structured)
-            assert actual == expected, (text[:200], settings, structured, expected[:2], actual[:2])
+        for mode in modes:
+            expected = baseline.render(text, options, mode)
+            actual = candidate.render(text, options, mode)
+            assert actual == expected, (text[:200], settings, mode, expected[:2], actual[:2])
             count += 1
 
     corpus = json.loads((ROOT / 'tests/fixtures/commonmark-0.31.2.json').read_text())
@@ -91,6 +98,15 @@ def main():
         text = ('|' + ' h |'*columns + '\n|' + '---|'*columns + '\n|' +
                 '|'.join('x'*rng.randrange(1, 300) for _ in range(columns)) + '|\n').encode()
         check(text, (rng.randrange(1, 4097), 1, 1, 1, rng.randrange(2), rng.randrange(2)))
+    # Exercise exact fills, empty rows and tabs after wraps, including a late
+    # fallback to Unicode or sanitization and both physical line endings.
+    for _ in range(250):
+        eol = rng.choice((b'\n', b'\r\n'))
+        lines = [b'```lang']
+        for _ in range(rng.randrange(1, 25)):
+            lines.append(bytes(rng.choice(b'ab \t') for _ in range(rng.randrange(90))))
+        lines.extend([rng.choice((b'', '👩‍💻'.encode(), b'\xff\x1b')), b'```'])
+        check(eol.join(lines), (rng.randrange(1, 85), *(rng.randrange(2) for _ in range(6))))
     print(f'{count} differential checks match: bytes, ordered pairs, status and errors')
 
 

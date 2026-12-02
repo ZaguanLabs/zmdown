@@ -340,7 +340,7 @@ class ModuleTests(unittest.TestCase):
                   '(( $+builtins[zmdown] == 0 )) || exit 9; '
                   'zmodload -F zmdown b:zmdown || exit; zmdown --text "**again**"')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.split()[:2], [b"zmdown", b"0.1.1"])
+        self.assertEqual(p.stdout.split()[:2], [b"zmdown", b"0.1.2"])
         self.assertTrue(p.stdout.endswith(b"again\n"))
 
     def test_headings_paragraphs_and_inline(self):
@@ -484,6 +484,23 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(p.stdout, b"")
         self.assertIn(b"complete character", p.stderr)
 
+    def test_code_tabs_across_wraps_and_fallback(self):
+        # Three content cells per row. Tabs use the physical line's column
+        # even when their spaces cross a wrap. An exact-width line ends once.
+        body = b'ab\tX\nabc\n\na\tY'
+        md = b'```sh\n' + body + b'\n```'
+        rows = ['sh', '| ab ', '|  X', '| abc', '| ', '| a  ', '|  Y']
+        self.assertEqual(self.good(md, '--width', '5'), '\n'.join(rows)+'\n')
+        doc = self.document(md, '--width', '5', '--source-ranges')
+        self.assertEqual(doc['block,2,text'], body.decode()+'\n')
+        self.assertEqual(self.source_block(doc, 2)[1], [(6, 6+len(body)+1)])
+        self.assertEqual([doc[f'line,{i},text'] for i in range(1, 8)], rows)
+        self.assertEqual(doc['line,2,span,2,role'], 'content')
+        self.assertEqual(doc['line,2,span,2,style'], doc['style,code'])
+        # The last bytes force the full sanitizer, including in block metadata.
+        mixed = self.document(b'```\nASCII\tline\nlate \x1b\x7f\xc2\x9b\x00\xff\n```')
+        self.assertEqual(mixed['block,2,text'], 'ASCII\tline\nlate \\u001B\\u007F\\u009B��\n')
+
     def test_terminal_controls_and_invalid_utf8(self):
         p = render(b"safe\x1b]52;c;payload\x07\x08\x00\xff")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -545,6 +562,10 @@ class ModuleTests(unittest.TestCase):
             path.write_text("# File", encoding="utf-8")
             p = shell('zmdown --plain -- "$1"', str(path))
             self.assertEqual(p.stdout, b"File\n")
+            # A named file can open on descriptor zero if the caller closed stdin.
+            p = shell('exec 0<&-; zmdown --plain -v result "$1" || exit; '
+                      'if { : <&0 } 2>/dev/null; then exit 9; fi', str(path))
+            self.assertEqual(p.returncode, 0, p.stderr)
         p = shell('zmdown --plain -', data=b"# stdin")
         self.assertEqual(p.stdout, b"stdin\n")
         p = shell('zmdown "$1"', str(Path(temp) / "missing"))

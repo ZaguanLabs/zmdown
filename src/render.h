@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#define ZMDOWN_VERSION "0.1.1"
+#define ZMDOWN_VERSION "0.1.2"
 #define ZMDOWN_INPUT_LIMIT (4u * 1024u * 1024u)
 #define ZMDOWN_OUTPUT_LIMIT (32u * 1024u * 1024u)
 
